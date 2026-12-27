@@ -1,0 +1,39 @@
+# SwiftPM and Xcode
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+*.xcuserstate
+xcuserdata/
+*.app/
+*.dSYM/
+*.dmg
+
+# Local settings and credentials
+.DS_Store
+.env
+.env.*
+.local/
+*.local
+*.key
+*.pem
+*.p12
+*.mobileprovision
+*.log
+
+# Private data and SQLite sidecars
+[Dd]ata/
+[Bb]ackups/
+[Bb]ackup/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.bak
+*.backup
+*.sql
+*.zip
+*.tar.gz
