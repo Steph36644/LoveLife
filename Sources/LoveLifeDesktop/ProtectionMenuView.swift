@@ -79,10 +79,12 @@ struct ProtectionMenuView: View {
 
     @MainActor
     private func restore(from url: URL) async {
-        guard !isOperating else { return }
+        guard !isOperating, !store.isBusy else { return }
         isOperating = true
+        store.isBusy = true
         defer {
             isOperating = false
+            store.isBusy = false
             pendingRestoreURL = nil
         }
         do {
@@ -94,8 +96,13 @@ struct ProtectionMenuView: View {
             store.reviewDraftPeriod = nil
             store.reviewDraftPeriodKey = nil
             await store.refresh()
-            notice = "已恢复：\(result.restoredFromFileName)"
-            noticeIsError = false
+            if store.errorMessage == nil {
+                notice = "已恢复：\(result.restoredFromFileName)"
+                noticeIsError = false
+            } else {
+                notice = "已恢复：\(result.restoredFromFileName)，但当前视图刷新失败，请切换侧栏项目或重试"
+                noticeIsError = true
+            }
         } catch {
             notice = error.localizedDescription
             noticeIsError = true

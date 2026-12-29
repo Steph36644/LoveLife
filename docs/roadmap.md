@@ -1,6 +1,6 @@
 # v0.1 规划与验收
 
-**v0.1 清单内能力已实现。** T1–T6 已通过 PR #11–#16 合入主线；T7（工单 #10）完成桌面保护入口、跨进程总验和文档回写。当前自动验收为 52 项 Swift 测试及 `Scripts/check.sh` 全部子脚本通过，桌面产品构建和 `.app` 打包通过。桌面真实点击、系统文件面板、二次确认弹窗与截图仍需在解锁且具备屏幕录制权限的 GUI 会话人工补验，不能据此记为人工实测通过。
+**v0.1 清单内能力已实现。** T1–T6 已通过 PR #11–#16 合入主线；T7（工单 #10 / Draft PR #17）完成桌面保护入口、跨进程总验和文档回写。当前自动验收为 52 项 Swift 测试及 `Scripts/check.sh` 全部子脚本通过，桌面产品构建和 `.app` 打包通过。桌面真实点击、系统文件面板、二次确认弹窗与截图仍需在解锁且具备屏幕录制权限的 GUI 会话人工补验，不能据此记为人工实测通过。
 
 ## 业务约定
 
@@ -20,7 +20,7 @@
 | D 清单与复盘 | T4，Issue #7 / PR #12 | 已实现（v0.1） | `PeriodTests`、`check.d/40-periods.sh`、T7 `rescheduleCompletionAndPeriodIsolationEndToEnd`；周期隔离、空复盘、0/小数/缺失、拒日数字。 |
 | E 桌面操作 | T5，Issue #8 / PR #16；T7 补保护入口 | 已实现（v0.1），GUI 待补验¹ | `swift build --product LoveLifeDesktop`、`Scripts/build-app.sh` 通过；Store 状态规则经代码审查与临时库验证。真实窗口交互仍需人工复核。 |
 | F 显式 Agent 操作 | T1–T4、T6（Issue #9 / PR #15）、T7 总验 | 已实现（v0.1） | `ProtectionTests`、`check.d/60-protection.sh`、`check.d/70-release-consistency.sh`；批量 dry-run/确认、版本冲突、六进程并发、精确 JSON 键集与失败退出码。 |
-| G 本地保护与联调 | T1、T6、T7（Issue #10） | 已实现（v0.1），GUI 待补验¹ | `MigrationsV2Tests`、`ProtectionTests`、`protectedStoreLifecycleEndToEnd`、`70-release-consistency.sh`；旧库升级、WAL 备份、恢复一致性、损坏/非空 WAL 伴随文件拒绝且原数据不变。 |
+| G 本地保护与联调 | T1、T6、T7（Issue #10 / Draft PR #17） | 已实现（v0.1），GUI 待补验¹ | `MigrationsV2Tests`、`ProtectionTests`、`protectedStoreLifecycleEndToEnd`、`70-release-consistency.sh`；旧库升级、WAL 备份、恢复一致性、损坏/非空 WAL 伴随文件拒绝且原数据不变。 |
 
 ¹ 待补验范围包括桌面真实点击、快捷键与文本焦点、保护目录/文件选择面板、恢复二次确认、坏文件不破坏当前界面、断网桌面第 1 节情境及截图。最短人工复核路径见 `README.md` 的“桌面人工复核入口”。
 

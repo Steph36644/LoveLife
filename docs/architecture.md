@@ -6,7 +6,7 @@
 外部 Agent → lovelife ─────┘
 ```
 
-桌面与 CLI 是两个独立进程，各自链接 `LoveLifeCore`，共用同一数据库文件；无需启动另一端，也没有常驻服务或 MCP。桌面只处理 SwiftUI 状态、导航、焦点和中文反馈。CLI 只解析参数、投影字段、序列化结果和映射退出码。外部 Agent 的唯一入口是 CLI。只有 `SQLiteStore` 与 `Store+*.swift` 存储层扩展接触 SQLite，用户值全部使用参数绑定。
+桌面与 CLI 是两个独立进程，各自链接 `LoveLifeCore`，共用同一数据库文件；无需启动另一端，也没有常驻服务或 MCP。桌面只处理 SwiftUI 状态、导航、焦点和中文反馈。CLI 只解析参数、投影字段、序列化结果和映射退出码。外部 Agent 的唯一入口是 CLI。SQLite C API 与领域 SQL 集中在 `SQLiteStore` 及 `Store+*.swift` 存储层；只读快照事务边界与批量 savepoint SQL 由服务/批量层通过 `SQLiteStore.execute` 执行，用户值全部使用参数绑定。
 
 ## 共享服务
 

@@ -64,6 +64,7 @@ bkp=$("$cli" --json backup --to "$scratch/bkdir" | plutil -extract path raw -o -
 "$cli" --json review-clear day "$yesterday" >/dev/null
 "$cli" --json restore --from "$bkp" | plutil -extract status.schemaVersion raw -o - - | grep -qx 2
 test "$("$cli" --json review day "$yesterday" | plutil -extract reviewText raw -o - -)" = "保护前复盘"
+test "$("$cli" --json numbers week "$yesterday" | plutil -extract 'values.资金' raw -o - -)" = "0"
 
 printf 'garbage bytes' >"$scratch/corrupt.sqlite"
 expect_err 4 invalid_backup restore --from "$scratch/corrupt.sqlite"

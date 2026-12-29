@@ -126,19 +126,9 @@ struct EndToEndAcceptanceTests {
         _ = try await service1.clearNumber(type: .month, key: "2027-02", field: "资产")
         _ = try await service1.add(title: "备份后新增甲")
         _ = try await service1.add(title: "备份后新增乙")
-        var selectedTaskID: Int64? = action.id
-        var reviewDraft = "内存中未保存的脏草稿"
-        var reviewDraftPeriod: PeriodType? = .day
-        var reviewDraftPeriodKey: String? = "2027-02-01"
         _ = try await service1.restoreBackup(fromFile: info.path)
 
-        selectedTaskID = nil
-        reviewDraft = ""
-        reviewDraftPeriod = nil
-        reviewDraftPeriodKey = nil
         let service2 = PlannerService(environment: environment, timeZone: timeZone, now: { fixedNow })
-        #expect(selectedTaskID == nil)
-        #expect(reviewDraft.isEmpty && reviewDraftPeriod == nil && reviewDraftPeriodKey == nil)
         #expect(try await service2.status().schemaVersion == 2)
         let restoredTasks = try await service2.list()
         #expect(restoredTasks.sorted { $0.id < $1.id } == snapshotTasks.sorted { $0.id < $1.id })
