@@ -283,6 +283,15 @@ final class SchedulingTests {
         await #expect(throws: PlannerError.notFound) {
             try await service.setWeekGoal(taskID: action.id, goalID: 999_999)
         }
+        await #expect(throws: PlannerError.notFound) {
+            try await service.setWeekGoal(taskID: 999_999, goalID: 999_999)
+        }
+        await #expect(throws: PlannerError.notFound) {
+            try await service.setParent(taskID: 999_999, parentID: 999_999)
+        }
+        await #expect(throws: PlannerError.notFound) {
+            try await service.linkedActions(goalID: 999_999)
+        }
 
         let parent = try await service.add(title: "父任务")
         let child = try await service.add(title: "剪星图", parentTaskID: parent.id)
@@ -344,7 +353,6 @@ final class SchedulingTests {
         let plan = try await service.dayPlan(date: "2027-01-31", asOf: "2027-02-01")
         #expect(plan.items.isEmpty)
         #expect(plan.movedAway.count == 1)
-        #expect(plan.movedAway.count == 1)
         let trace = try #require(plan.movedAway.first)
         #expect(trace.oldStart == "2027-01-31")
         #expect(trace.newStart == "2027-02-03")
@@ -398,6 +406,29 @@ final class SchedulingTests {
         }
         try await writer.value
         #expect(inconsistencies == 0)
+    }
+
+    @Test func dayPlanReadsSnapshotWithoutBlockingOnExternalWriter() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let service = makeService(directory: directory, now: { fixedNow })
+        let task = try await service.add(title: "已提交标题", start: "2027-01-31")
+        let url = try StoreLocation.databaseURL(environment: ["LOVELIFE_DATA_DIR": directory.path])
+        let external = try SQLiteStore(url: url)
+        try external.execute("BEGIN IMMEDIATE")
+        defer { try? external.execute("ROLLBACK") }
+        try external.execute("UPDATE tasks SET title = '外部未提交' WHERE id = \(task.id)")
+
+        let started = Date()
+        let plan = try await service.dayPlan(date: "2027-01-31")
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(elapsed < 1.0)
+        #expect(plan.items.map(\.id) == [task.id])
+        #expect(plan.items.first?.title == "已提交标题")
+        #expect(plan.movedAway.isEmpty)
+        try external.execute("COMMIT")
+        #expect(try await service.task(id: task.id).title == "外部未提交")
     }
 
     @Test func reorderSupportsEveryScopeAndRepairsDuplicateSlots() async throws {

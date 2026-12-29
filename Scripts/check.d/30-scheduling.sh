@@ -76,6 +76,7 @@ test "$("$cli" --json reorder "day:2027-02-01" "$rev_csv" | plutil -extract ok r
 test "$("$cli" --json day 2027-02-01 | /usr/bin/python3 -c 'import sys,json; print(",".join(str(x["id"]) for x in json.load(sys.stdin)["items"]))')" = "$rev_csv"
 expect_err 2 conflict reorder "day:2027-02-01" "$wid"
 expect_err 2 not_found task 999999
+expect_err 2 not_found actions 999999
 
 "$cli" --json clear-week "$wid" >/dev/null
 test "$("$cli" --json week 2027-02-01 | /usr/bin/python3 -c 'import sys,json; print(any(x["id"]=='"$wid"' for x in json.load(sys.stdin)["items"]))')" = "False"

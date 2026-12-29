@@ -310,13 +310,21 @@ extension PlannerService {
         let calendar = civilCalendar
         let day = try calendar.canonicalDay(date)
         let today = try effectiveToday(asOf: asOf, calendar: calendar)
-        return try withStoreTransaction { store, _, _ in
+        let store = try openStore()
+        try store.execute("BEGIN DEFERRED")
+        do {
             let records = try store.fetchTasksOverlappingDay(day)
-            return DayPlan(
+            let traces = try store.fetchMoveTraces(for: day)
+            let plan = DayPlan(
                 date: day,
                 items: plannedTasks(records, today: today),
-                movedAway: try store.fetchMoveTraces(for: day)
+                movedAway: traces
             )
+            try store.execute("COMMIT")
+            return plan
+        } catch {
+            try? store.execute("ROLLBACK")
+            throw error
         }
     }
 
@@ -408,7 +416,6 @@ extension PlannerService {
 
 extension PlannerService {
     public func setWeekGoal(taskID: Int64, goalID: Int64?) throws -> TaskRecord {
-        guard goalID != taskID else { throw PlannerError.invalidRelation }
         return try withStoreTransaction { store, calendar, now in
             try setGoalIn(
                 store: store, calendar: calendar, now: now,
@@ -439,9 +446,9 @@ extension PlannerService {
     }
 
     public func setParent(taskID: Int64, parentID: Int64?) throws -> TaskRecord {
-        guard parentID != taskID else { throw PlannerError.taskCycle }
         return try withStoreTransaction { store, _, now in
             let current = try store.requireTask(id: taskID)
+            guard parentID != taskID else { throw PlannerError.taskCycle }
             if let parentID {
                 let parent = try store.requireTask(id: parentID)
                 guard parent.parentTaskID == nil else { throw PlannerError.taskCycle }
@@ -460,7 +467,9 @@ extension PlannerService {
     }
 
     public func linkedActions(goalID: Int64) throws -> [TaskRecord] {
-        try openStore().fetchLinkedActions(goalID: goalID)
+        let store = try openStore()
+        _ = try store.requireTask(id: goalID)
+        return try store.fetchLinkedActions(goalID: goalID)
     }
 
     public func subtasks(parentID: Int64) throws -> [TaskRecord] {
