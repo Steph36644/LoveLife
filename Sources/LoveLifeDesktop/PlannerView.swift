@@ -2,167 +2,120 @@ import LoveLifeCore
 import SwiftUI
 
 struct PlannerView: View {
-    enum SectionID { case inbox, date }
-
-    @State private var service = PlannerService()
-    @State private var tasks: [TaskRecord] = []
-    @State private var selection: SectionID? = .inbox
-    @State private var date = Date()
-    @State private var draft = ""
-    @State private var busy = false
-    @State private var errorMessage: String?
-    @State private var loaded = false
+    @Environment(PlannerStore.self) private var store
     @Environment(\.scenePhase) private var phase
-    @FocusState private var editing: Bool
-
-    private var byDate: Bool { selection == .date }
-
-    private var visibleTasks: [TaskRecord] {
-        guard byDate else { return tasks }
-        return tasks.filter { Calendar.current.isDate($0.createdAt, inSameDayAs: date) }
-    }
 
     var body: some View {
+        @Bindable var store = store
         NavigationSplitView {
-            List(selection: $selection) {
-                Section("按文件夹") {
-                    Label("收集箱", systemImage: "tray")
-                        .badge(tasks.count)
-                        .tag(SectionID.inbox)
-                }
-                Section("按日期") {
-                    Label("添加日期", systemImage: "calendar")
-                        .tag(SectionID.date)
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 165, ideal: 188, max: 260)
-            .safeAreaInset(edge: .bottom, alignment: .leading) {
-                Label(
-                    errorMessage != nil ? "需要检查" : loaded ? "本机存储" : "正在读取",
-                    systemImage: errorMessage != nil ? "exclamationmark.triangle" : "internaldrive"
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding()
-            }
+            SidebarView()
         } detail: {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(byDate ? "按添加日期查看" : "收集箱")
-                        .font(.largeTitle.bold())
-                    Spacer()
-                    if loaded {
-                        Text("\(visibleTasks.count) 条任务").foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                if store.isShowingStaleData {
+                    HStack {
+                        Label("刷新失败，当前显示上次读取结果", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("重试") { Task { await store.refresh() } }
+                            .disabled(store.isBusy)
                     }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(.orange.opacity(0.1))
+                } else if let error = store.errorMessage {
+                    HStack(alignment: .top) {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                        Spacer()
+                        Button("重试") { Task { await store.refresh() } }
+                            .disabled(store.isBusy)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(.red.opacity(0.08))
                 }
-                if byDate {
-                    DatePicker("添加于", selection: $date, displayedComponents: .date)
-                        .fixedSize()
-                } else {
-                    composer
-                }
-                if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                }
-                Divider()
-                if loaded {
-                    taskList
-                } else {
-                    Spacer()
+                content
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .toolbar {
+                ToolbarItemGroup {
+                    Button("刷新", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
+                        .keyboardShortcut("r")
+                        .help("重新读取本机任务 (⌘R)")
+                        .accessibilityLabel("刷新")
+                        .disabled(store.isBusy)
+                    Button(store.selectedTaskID == nil ? "显示详情" : "隐藏详情", systemImage: "sidebar.trailing") {
+                        if store.selectedTaskID == nil {
+                            if let id = firstVisibleTaskID { Task { await store.selectTask(id) } }
+                        } else {
+                            Task { await store.selectTask(nil) }
+                        }
+                    }
+                    .help("显示或隐藏任务详情")
+                    .accessibilityLabel("显示或隐藏任务详情")
+                    .disabled(store.selectedTaskID == nil && firstVisibleTaskID == nil)
+                    Button("保存当前内容", systemImage: "square.and.arrow.down") {
+                        if store.selectedTaskDetail != nil {
+                            NotificationCenter.default.post(name: .loveLifeSaveActiveEditors, object: nil)
+                        } else {
+                            Task { await store.saveReview() }
+                        }
+                    }
+                    .keyboardShortcut("s")
+                    .hidden()
+                    .disabled(store.isBusy)
                 }
             }
-            .padding(28)
-            .toolbar {
-                Button("刷新", systemImage: "arrow.clockwise") {
-                    Task { await refresh() }
+            .inspector(isPresented: Binding(
+                get: { store.selectedTaskID != nil && store.selectedTaskDetail != nil },
+                set: { shown in if !shown { Task { await store.selectTask(nil) } } }
+            )) {
+                if let detail = store.selectedTaskDetail {
+                    TaskDetailView(detail: detail)
+                        .inspectorColumnWidth(min: 320, ideal: 360, max: 460)
                 }
-                .keyboardShortcut("r")
-                .help("重新读取本机任务 (⌘R)")
-                .disabled(busy)
             }
         }
         .tint(.teal)
-        .task { await refresh() }
+        .task { await store.refresh() }
         .onChange(of: phase) { _, newPhase in
-            if newPhase == .active { Task { await refresh() } }
+            if newPhase == .active { Task { await store.refresh() } }
         }
     }
 
-    private var composer: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "plus").foregroundStyle(.secondary)
-            TextField("输入任务标题", text: $draft)
-                .textFieldStyle(.plain)
-                .font(.title3)
-                .focused($editing)
-                .onSubmit(submit)
-            Button("添加", action: submit)
-                .buttonStyle(.borderedProminent)
-                .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .padding(10)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(editing ? Color.teal : Color.secondary.opacity(0.3))
-        }
-    }
-
-    @ViewBuilder private var taskList: some View {
-        let items = visibleTasks
-        if items.isEmpty {
+    @ViewBuilder private var content: some View {
+        if store.errorMessage != nil && !store.hasVisibleCache {
             ContentUnavailableView {
-                Label(byDate ? "这一天没有添加任务" : "收集箱还是空的",
-                      systemImage: byDate ? "calendar" : "tray")
+                Label("读取本机计划失败", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(byDate ? "选择其他日期，或在收集箱中添加任务。" : "在上方输入第一条任务，按回车保存到本机。")
+                Text(store.errorMessage ?? "请重试")
+            } actions: {
+                Button("重试") { Task { await store.refresh() } }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !store.hasVisibleCache {
+            ProgressView("正在读取本机计划…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(items) { item in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(verbatim: item.title)
-                                .font(.title3)
-                                .textSelection(.enabled)
-                            Spacer()
-                            Text(item.createdAt, format: .dateTime.year().month().day().hour().minute())
-                                .foregroundStyle(.secondary)
-                                .font(.callout)
-                                .fixedSize()
-                        }
-                        .padding(.vertical, 12)
-                        Divider()
-                    }
-                }
+            switch store.selection {
+            case .inbox:
+                InboxView()
+            case .day(let date):
+                DayPlanView(date: date)
+            case .week(let key):
+                PeriodPlanView(type: .week, key: key)
+            case .month(let key):
+                PeriodPlanView(type: .month, key: key)
+            case .list(let id):
+                ListTasksView(listID: id)
             }
         }
     }
 
-    private func submit() {
-        guard !busy else { return }
-        let title = draft
-        Task { await refresh(adding: title) }
-    }
-
-    private func refresh(adding title: String? = nil) async {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            if let title {
-                _ = try await service.add(title: title)
-                if draft == title { draft = "" }
-                editing = true
-            }
-            tasks = try await service.list()
-            loaded = true
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+    private var firstVisibleTaskID: Int64? {
+        switch store.selection {
+        case .inbox: store.inbox.first?.id
+        case .day: store.dayPlan?.items.first?.id
+        case .week, .month: store.periodPlan?.items.first?.id
+        case .list: store.listItems.first?.id
         }
     }
 }
