@@ -34,7 +34,7 @@ task=$("$cli" add "测试用纸风车" --json)
 test "$(printf '%s' "$task" | plutil -extract title raw -o - -)" = '测试用纸风车'
 test "$("$cli" --json list)" = "[$task]"
 "$cli" --json add -- '--json' | plutil -extract title raw -o - - | grep -qx -- '--json'
-test "$("$cli" status --json)" = '{"schemaVersion":1,"taskCount":2}'
+test "$("$cli" status --json)" = '{"schemaVersion":2,"taskCount":2}'
 db="$LOVELIFE_DATA_DIR/LoveLife.sqlite"
 test "$(sqlite3 "$db" 'PRAGMA integrity_check')" = ok
 sqlite3 "$db" 'PRAGMA user_version = 9999'
@@ -43,6 +43,10 @@ export LOVELIFE_DATA_DIR="$db"
 expect_error 3 storage_unavailable list
 export LOVELIFE_DATA_DIR=relative
 expect_error 2 invalid_directory add '不可写入'
+for script in Scripts/check.d/*.sh; do
+    [ -e "$script" ] || continue
+    sh "$script" "$cli"
+done
 echo "CLI JSON, persistence, integrity and exit codes passed."
 git diff --check
 git diff --cached --check

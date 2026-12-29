@@ -1,106 +1,89 @@
 import Foundation
 import LoveLifeCore
 
-private let version = "0.0.1"
+private let version = "0.1.0"
 private let usage = """
-用法  lovelife [--json] <命令>
-  help, --help, -h    显示帮助
-  version, --version  显示版本
-  status              查看本地库版本和任务数
-  add "任务标题"      写入一条任务，标题以 - 开头时用 add -- "标题"
-  list                按写入顺序从新到旧列出任务
+用法  lovelife [--json] <命令> [参数]
+  help, --help, -h                    显示本帮助
+  version, --version                  显示版本
+  status                              查看本地库版本和任务数
+  add <标题> [--notes 文本] [--date D | --from F --to T]
+      [--list ID] [--week 周内日] [--month YYYY-MM] [--goal ID] [--parent ID]
+  list                                按 ID 从新到旧列出完整任务
+  task <id>                           查看完整任务详情
+  day <YYYY-MM-DD> [--as-of D] [--fields 字段...]
+  week <周内任意日> [--as-of D] [--fields 字段...]
+  month <YYYY-MM> [--as-of D] [--fields 字段...]
+  range <from> <to> [--as-of D] [--fields 字段...]
+  overdue [--as-of D] [--fields 字段...]
+  complete <id> / reopen <id> / cancel <id>
+  update <id> [--title T] [--notes N | --clear-notes]
+  reschedule <id> [--date D | --from F --to T | --clear]
+  set-goal <taskID> <goalID> / clear-goal <taskID>
+  set-parent <taskID> <parentID> / clear-parent <taskID>
+  subtasks <parentID> / actions <goalID> / history <taskID>
+  reorder <scope> <orderedIDsCSV>
+      scope 为 inbox、day:D、week:D、month:YYYY-MM 或 list:ID；空顺序传 ""
+  set-week <taskID> <周内日> / clear-week <taskID>
+  set-month <taskID> <YYYY-MM> / clear-month <taskID>
+  inbox / set-list <taskID> <listID> / set-inbox <taskID>
+  list-tasks <listID>
+  collections [--all]
+  collection-add --kind <folder|list> --name <名称> [--parent ID]
+  collection-rename <id> --name <名称>
+  collection-move <id> [--parent ID | --root]
+  collection-archive <id> / collection-unarchive <id>
+  review <day|week|month> <key>
+  review-set <day|week|month> <key> <文本>
+  review-clear <day|week|month> <key>
+  numbers <week|month> <key>
+  number-set <week|month> <key> <字段名> <数值>
+  number-clear <week|month> <key> <字段名>
+  batch (--file <请求JSON路径> | --stdin)
+  backup --to <目标目录绝对路径>
+  restore --from <备份文件绝对路径>
 
---json 可放在命令前后。成功写入 stdout，失败写入 stderr。
-退出码  0 成功，1 输出错误，2 输入错误，3 本地存储错误，4 数据库不兼容。
-LOVELIFE_DATA_DIR 可指定独立数据目录（绝对路径）。
+日期使用本地民用日 YYYY-MM-DD；周键自动归一化为周一，月份使用 YYYY-MM。
+--json 可重复放在命令前后、字面分隔符 -- 之前；-- 之后全部为字面位置参数。
+以 - 开头的标题用 add -- "标题"；以 - 开头的 flag 值可用 --flag=value 传入。
+--fields 仅用于 day/week/month/range/overdue，逗号分隔且不可为空、重复或含未知字段。
+字段白名单：id,title,status,isOverdue,scheduledStart,scheduledEnd,weekKey,monthKey,listID,weekGoalID,parentTaskID,createdAt,completedAt,cancelledAt,position,revision。
+普通模型省略 nil 可选键；显式 --fields 投影保留所请字段，nil 输出 null。
+LOVELIFE_DATA_DIR 可指定独立数据目录，必须是绝对路径；帮助和版本不打开数据库。
+成功写入 stdout，失败写入 stderr；--json 错误为一行 error/message 对象。
+退出码：0 成功或 batch 请求已处理；1 output_error；2 输入、引用、状态或冲突错误；
+3 storage_unavailable；4 incompatible_database 或 invalid_backup。
+batch 即使部分项目失败也可退出 0，必须检查 committed 和 results[].status。
+最小外发：向云端模型提供数据前先说明范围并取得同意，优先用 range/overdue/day
+配合 --fields；不要默认外发 task/list/inbox 的备注或 review/numbers 的内容。
 """
-
-private struct Options {
-    var json = false
-    var arguments: [String] = []
-    var invalid = false
-
-    init(_ raw: [String]) {
-        var literal = false
-        for token in raw {
-            if literal {
-                arguments.append(token)
-            } else if token == "--json" {
-                json = true
-            } else if token == "--" {
-                if arguments != ["add"] { invalid = true }
-                literal = true
-            } else {
-                if !arguments.isEmpty && token.hasPrefix("-") { invalid = true }
-                arguments.append(token)
-            }
-        }
-    }
-
-    func usageError() -> Never {
-        fail("usage", "命令或参数错误，请运行 lovelife --help。", exitCode: 2)
-    }
-
-    func write<T: Encodable>(_ value: T, text: @autoclosure () -> String) throws {
-        if json {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(value)
-            print(String(decoding: data, as: UTF8.self))
-        } else {
-            print(text())
-        }
-    }
-
-    func fail(_ code: String, _ message: String, exitCode: Int32) -> Never {
-        var output = Data(message.utf8)
-        if json, let encoded = try? JSONEncoder().encode(["error": code, "message": message]) {
-            output = encoded
-        }
-        output.append(0x0A)
-        FileHandle.standardError.write(output)
-        exit(exitCode)
-    }
-}
 
 @main
 struct LoveLifeCLI {
     static func main() async {
-        let options = Options(Array(CommandLine.arguments.dropFirst()))
-        let service = PlannerService()
-        guard !options.invalid else { options.usageError() }
+        let raw = Array(CommandLine.arguments.dropFirst())
+        let beforeDash = raw.prefix(while: { $0 != "--" })
+        let json = beforeDash.contains("--json")
+        let tokens = beforeDash.filter { $0 != "--json" }
         do {
-            switch options.arguments {
-            case [], ["help"], ["--help"], ["-h"]:
-                try options.write(["help": usage], text: usage)
-            case ["version"], ["--version"]:
-                try options.write(["version": version], text: "lovelife \(version)")
-            case ["status"]:
-                let status = try await service.status()
-                try options.write(status, text: "本机数据库 v\(status.schemaVersion) · \(status.taskCount) 条任务")
-            case ["list"]:
-                let tasks = try await service.list()
-                try options.write(tasks, text: tasks.map { "\($0.id)\t\($0.title)" }.joined(separator: "\n"))
-            case let values where values.count == 2 && values[0] == "add":
-                let task = try await service.add(title: values[1])
-                try options.write(task, text: "已添加 #\(task.id)  \(task.title)")
-            default:
-                options.usageError()
+            if tokens.isEmpty || tokens.first == "help" || tokens == ["--help"] || tokens == ["-h"] {
+                try CLIOptions.writeStatic(json: json, value: ["help": usage], text: usage)
+                return
             }
-        } catch let error as PlannerError {
-            switch error {
-            case .invalidTitle:
-                options.fail("invalid_title", error.localizedDescription, exitCode: 2)
-            case .invalidDirectory:
-                options.fail("invalid_directory", error.localizedDescription, exitCode: 2)
-            case .storageUnavailable:
-                options.fail("storage_unavailable", error.localizedDescription, exitCode: 3)
-            case .incompatibleDatabase:
-                options.fail("incompatible_database", error.localizedDescription, exitCode: 4)
+            if tokens == ["version"] || tokens == ["--version"] {
+                try CLIOptions.writeStatic(json: json, value: ["version": version], text: "lovelife \(version)")
+                return
             }
+            let service = PlannerService()
+            if try await TaskCommands.run(raw, service: service) { return }
+            if try await CollectionCommands.run(raw, service: service) { return }
+            if try await PeriodCommands.run(raw, service: service) { return }
+            if try await MaintenanceCommands.run(raw, service: service) { return }
+            CLIOptions.writeError(json: json, code: "usage", message: "命令或参数错误，请运行 lovelife --help。", exitCode: 2)
+        } catch let e as PlannerError {
+            CLIOptions.writeError(json: json, code: e.cliCode, message: e.localizedDescription, exitCode: e.exitCode)
         } catch {
-            options.fail("output_error", "无法生成命令输出。", exitCode: 1)
+            CLIOptions.writeError(json: json, code: "output_error", message: "无法生成命令输出。", exitCode: 1)
         }
     }
 }

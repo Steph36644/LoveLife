@@ -32,7 +32,7 @@ final class PlannerServiceTests {
     @Test func firstMigrationReopenAndBoundValues() async throws {
         let first = PlannerService(environment: environment)
         let status = try await first.status()
-        #expect(status == StoreStatus(schemaVersion: 1, taskCount: 0))
+        #expect(status == StoreStatus(schemaVersion: 2, taskCount: 0))
         let title = "纸飞机 🛩️ '); DROP TABLE tasks; --"
         let one = try await first.add(title: "  \(title)  ")
         let two = try await first.add(title: "放风筝")
@@ -41,7 +41,7 @@ final class PlannerServiceTests {
         let records = try await reopened.list()
         let updated = try await reopened.status()
         #expect(records == [two, one])
-        #expect(updated == StoreStatus(schemaVersion: 1, taskCount: 2))
+        #expect(updated == StoreStatus(schemaVersion: 2, taskCount: 2))
     }
 
     @Test func invalidTitleDoesNotCreateDatabase() async {

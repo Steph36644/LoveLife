@@ -3,7 +3,8 @@ import SQLite3
 
 /// One short-lived connection per service operation. SQL never crosses this boundary.
 final class SQLiteStore {
-    private let db: OpaquePointer
+    internal let db: OpaquePointer
+    internal private(set) var inTransaction = false
 
     init(url: URL, migrations: [String] = SQLiteStore.migrations) throws {
         do {
@@ -23,18 +24,41 @@ final class SQLiteStore {
         db = handle
         sqlite3_busy_timeout(db, 3_000)
         try execute("PRAGMA foreign_keys = ON")
+
+        try execute("BEGIN DEFERRED")
+        do {
+            let version = try integer("PRAGMA user_version")
+            let appID = try integer("PRAGMA application_id")
+            let schemaCount = try integer("SELECT count(*) FROM sqlite_schema")
+            let isEmpty = version == 0 && appID == 0 && schemaCount == 0
+            let isCompatible = appID == Self.applicationID && version >= 1 && version <= migrations.count
+            guard isEmpty || isCompatible else {
+                throw PlannerError.incompatibleDatabase
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+
+        try enableWAL()
         try migrate(using: migrations)
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            throw PlannerError.storageUnavailable
+        }
     }
 
     deinit { sqlite3_close(db) }
 
-    private func execute(_ sql: String) throws {
+    internal func execute(_ sql: String) throws {
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
             throw PlannerError.storageUnavailable
         }
     }
 
-    private func withStatement<T>(
+    internal func withStatement<T>(
         _ sql: String, _ body: (OpaquePointer) throws -> T
     ) throws -> T {
         var statement: OpaquePointer?
@@ -44,7 +68,7 @@ final class SQLiteStore {
         return try body(statement)
     }
 
-    private func integer(_ sql: String) throws -> Int {
+    internal func integer(_ sql: String) throws -> Int {
         try withStatement(sql) { statement in
             guard sqlite3_step(statement) == SQLITE_ROW else { throw PlannerError.storageUnavailable }
             return Int(sqlite3_column_int64(statement, 0))
@@ -53,17 +77,30 @@ final class SQLiteStore {
 
     // "LVLF" distinguishes this store from other SQLite files in an overridden directory.
     private static let applicationID = 0x4C564C46
-    static let migrations = [
-        """
-        CREATE TABLE tasks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT NOT NULL CHECK(length(title) > 0),
-            created_at INTEGER NOT NULL
-        ) STRICT;
-        """,
-    ]
 
-    private func migrate(using migrations: [String]) throws {
+    private func enableWAL() throws {
+        let deadline = Date().addingTimeInterval(3)
+        while true {
+            do {
+                try withStatement("PRAGMA journal_mode = WAL") { statement in
+                    guard sqlite3_step(statement) == SQLITE_ROW,
+                          let mode = sqlite3_column_text(statement, 0),
+                          String(cString: mode).lowercased() == "wal" else {
+                        throw PlannerError.storageUnavailable
+                    }
+                }
+                return
+            } catch {
+                let code = sqlite3_errcode(db)
+                guard code == SQLITE_BUSY || code == SQLITE_LOCKED, Date() < deadline else {
+                    throw PlannerError.storageUnavailable
+                }
+                sqlite3_sleep(10)
+            }
+        }
+    }
+
+    internal func migrate(using migrations: [String]) throws {
         let latest = migrations.count
         if try integer("PRAGMA user_version") == latest {
             guard try integer("PRAGMA application_id") == Self.applicationID else {
@@ -96,49 +133,40 @@ final class SQLiteStore {
         }
     }
 
+    internal func withTransaction<T>(_ body: () throws -> T) throws -> T {
+        precondition(!inTransaction, "nested SQLite transaction is not allowed")
+        try execute("BEGIN IMMEDIATE")
+        inTransaction = true
+        defer { inTransaction = false }
+        do {
+            let value = try body()
+            try execute("COMMIT")
+            return value
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    internal func withSavepoint<T>(name: String, _ body: () throws -> T) throws -> T {
+        precondition(inTransaction, "savepoint requires an outer transaction")
+        precondition(name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }, "unsafe savepoint name")
+        try execute("SAVEPOINT \(name)")
+        do {
+            let value = try body()
+            try execute("RELEASE SAVEPOINT \(name)")
+            return value
+        } catch {
+            try? execute("ROLLBACK TO SAVEPOINT \(name)")
+            try? execute("RELEASE SAVEPOINT \(name)")
+            throw error
+        }
+    }
+
     func status() throws -> StoreStatus {
         try StoreStatus(
             schemaVersion: integer("PRAGMA user_version"),
             taskCount: integer("SELECT count(*) FROM tasks")
         )
-    }
-
-    func insert(title: String) throws -> TaskRecord {
-        let seconds = Int64(Date().timeIntervalSince1970)
-        return try withStatement("INSERT INTO tasks(title, created_at) VALUES (?, ?)") { statement in
-            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            guard sqlite3_bind_text(statement, 1, title, -1, transient) == SQLITE_OK,
-                  sqlite3_bind_int64(statement, 2, seconds) == SQLITE_OK,
-                  sqlite3_step(statement) == SQLITE_DONE else {
-                throw PlannerError.storageUnavailable
-            }
-            return TaskRecord(
-                id: sqlite3_last_insert_rowid(db), title: title,
-                createdAt: Date(timeIntervalSince1970: Double(seconds))
-            )
-        }
-    }
-
-    func list() throws -> [TaskRecord] {
-        try withStatement("SELECT id, title, created_at FROM tasks ORDER BY id DESC") { statement in
-            var tasks: [TaskRecord] = []
-            while true {
-                switch sqlite3_step(statement) {
-                case SQLITE_ROW:
-                    guard let text = sqlite3_column_text(statement, 1) else {
-                        throw PlannerError.storageUnavailable
-                    }
-                    tasks.append(TaskRecord(
-                        id: sqlite3_column_int64(statement, 0),
-                        title: String(cString: text),
-                        createdAt: Date(timeIntervalSince1970: Double(sqlite3_column_int64(statement, 2)))
-                    ))
-                case SQLITE_DONE:
-                    return tasks
-                default:
-                    throw PlannerError.storageUnavailable
-                }
-            }
-        }
     }
 }
