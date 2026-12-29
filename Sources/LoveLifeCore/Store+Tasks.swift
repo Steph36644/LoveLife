@@ -141,3 +141,352 @@ extension SQLiteStore {
         return sqlite3_bind_text(statement, index, value, -1, transient) == SQLITE_OK
     }
 }
+
+internal struct TaskInsertValues {
+    internal let title: String
+    internal let notes: String
+    internal let createdAt: Int64
+    internal let scheduledStart: String?
+    internal let scheduledEnd: String?
+    internal let weekKey: String?
+    internal let monthKey: String?
+    internal let listID: Int64?
+    internal let weekGoalID: Int64?
+    internal let parentTaskID: Int64?
+    internal let position: Int
+
+    internal init(
+        title: String,
+        notes: String,
+        createdAt: Int64,
+        scheduledStart: String?,
+        scheduledEnd: String?,
+        weekKey: String?,
+        monthKey: String?,
+        listID: Int64?,
+        weekGoalID: Int64?,
+        parentTaskID: Int64?,
+        position: Int
+    ) {
+        self.title = title
+        self.notes = notes
+        self.createdAt = createdAt
+        self.scheduledStart = scheduledStart
+        self.scheduledEnd = scheduledEnd
+        self.weekKey = weekKey
+        self.monthKey = monthKey
+        self.listID = listID
+        self.weekGoalID = weekGoalID
+        self.parentTaskID = parentTaskID
+        self.position = position
+    }
+}
+
+extension SQLiteStore {
+    internal func insertFullTaskRow(values: TaskInsertValues) throws -> Int64 {
+        try withStatement("""
+            INSERT INTO tasks(
+                title, notes, created_at, scheduled_start, scheduled_end,
+                week_key, month_key, list_id, week_goal_id, parent_task_id, position
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """) { statement in
+            guard bindText(values.title, to: statement, at: 1),
+                  bindText(values.notes, to: statement, at: 2),
+                  sqlite3_bind_int64(statement, 3, values.createdAt) == SQLITE_OK,
+                  bindText(values.scheduledStart, to: statement, at: 4),
+                  bindText(values.scheduledEnd, to: statement, at: 5),
+                  bindText(values.weekKey, to: statement, at: 6),
+                  bindText(values.monthKey, to: statement, at: 7),
+                  bindInteger(values.listID, to: statement, at: 8),
+                  bindInteger(values.weekGoalID, to: statement, at: 9),
+                  bindInteger(values.parentTaskID, to: statement, at: 10),
+                  sqlite3_bind_int64(statement, 11, Int64(values.position)) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+            return sqlite3_last_insert_rowid(db)
+        }
+    }
+
+    internal func updateTaskColumns(
+        id: Int64,
+        title: String,
+        notes: String,
+        at _: Int64
+    ) throws {
+        try withStatement("""
+            UPDATE tasks
+            SET title = ?, notes = ?, revision = revision + 1
+            WHERE id = ?
+            """) { statement in
+            guard bindText(title, to: statement, at: 1),
+                  bindText(notes, to: statement, at: 2),
+                  sqlite3_bind_int64(statement, 3, id) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    internal func updateTaskStatus(
+        id: Int64,
+        status: TaskStatus,
+        completedAt: Int64?,
+        cancelledAt: Int64?
+    ) throws {
+        try withStatement("""
+            UPDATE tasks
+            SET status = ?, completed_at = ?, cancelled_at = ?, revision = revision + 1
+            WHERE id = ?
+            """) { statement in
+            guard bindText(status.rawValue, to: statement, at: 1),
+                  bindInteger(completedAt, to: statement, at: 2),
+                  bindInteger(cancelledAt, to: statement, at: 3),
+                  sqlite3_bind_int64(statement, 4, id) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    internal func requireActiveList(id: Int64) throws {
+        try withStatement("SELECT kind, archived FROM collections WHERE id = ?") { statement in
+            guard sqlite3_bind_int64(statement, 1, id) == SQLITE_OK else {
+                throw PlannerError.storageUnavailable
+            }
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                guard let kindText = sqlite3_column_text(statement, 0) else {
+                    throw PlannerError.storageUnavailable
+                }
+                guard String(cString: kindText) == CollectionKind.list.rawValue,
+                      sqlite3_column_int(statement, 1) == 0 else {
+                    throw PlannerError.invalidList
+                }
+            case SQLITE_DONE:
+                throw PlannerError.notFound
+            default:
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    private func bindInteger(_ value: Int64?, to statement: OpaquePointer, at index: Int32) -> Bool {
+        guard let value else { return sqlite3_bind_null(statement, index) == SQLITE_OK }
+        return sqlite3_bind_int64(statement, index, value) == SQLITE_OK
+    }
+}
+
+extension SQLiteStore {
+    internal func fetchTasksOverlappingDay(_ day: String) throws -> [TaskRecord] {
+        try fetchTaskList("""
+            SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+            WHERE scheduled_start IS NOT NULL AND scheduled_start <= ? AND scheduled_end >= ?
+            ORDER BY position ASC, id ASC
+            """) { statement in
+            bindText(day, to: statement, at: 1) && bindText(day, to: statement, at: 2)
+        }
+    }
+
+    internal func fetchTasksInRange(from: String, to: String) throws -> [TaskRecord] {
+        try fetchTaskList("""
+            SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+            WHERE scheduled_start <= ? AND scheduled_end >= ?
+            ORDER BY scheduled_start ASC, position ASC, id ASC
+            """) { statement in
+            bindText(to, to: statement, at: 1) && bindText(from, to: statement, at: 2)
+        }
+    }
+
+    internal func fetchOverdueTasks(beforeToday today: String) throws -> [TaskRecord] {
+        try fetchTaskList("""
+            SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+            WHERE status = 'open' AND scheduled_end IS NOT NULL AND scheduled_end < ?
+            ORDER BY scheduled_end ASC, position ASC, id ASC
+            """) { statement in
+            bindText(today, to: statement, at: 1)
+        }
+    }
+
+    internal func fetchTasksByWeekKey(_ week: String) throws -> [TaskRecord] {
+        try fetchTaskList("""
+            SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+            WHERE week_key = ?
+            ORDER BY position ASC, id ASC
+            """) { statement in
+            bindText(week, to: statement, at: 1)
+        }
+    }
+
+    internal func fetchTasksByMonthKey(_ month: String) throws -> [TaskRecord] {
+        try fetchTaskList("""
+            SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+            WHERE month_key = ?
+            ORDER BY position ASC, id ASC
+            """) { statement in
+            bindText(month, to: statement, at: 1)
+        }
+    }
+
+    internal func fetchTasksByScope(_ scope: TaskScope) throws -> [TaskRecord] {
+        switch scope {
+        case .inbox:
+            return try fetchTaskList("""
+                SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+                WHERE list_id IS NULL
+                ORDER BY position ASC, id ASC
+                """) { _ in true }
+        case .day(let day):
+            return try fetchTasksOverlappingDay(day)
+        case .week(let week):
+            return try fetchTasksByWeekKey(week)
+        case .month(let month):
+            return try fetchTasksByMonthKey(month)
+        case .list(let listID):
+            return try fetchTaskList("""
+                SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+                WHERE list_id = ?
+                ORDER BY position ASC, id ASC
+                """) { statement in
+                sqlite3_bind_int64(statement, 1, listID) == SQLITE_OK
+            }
+        }
+    }
+
+    internal func updateSchedule(
+        taskID: Int64,
+        start: String?,
+        end: String?,
+        at _: Int64
+    ) throws {
+        try withStatement("""
+            UPDATE tasks
+            SET scheduled_start = ?, scheduled_end = ?, revision = revision + 1
+            WHERE id = ?
+            """) { statement in
+            guard bindText(start, to: statement, at: 1),
+                  bindText(end, to: statement, at: 2),
+                  sqlite3_bind_int64(statement, 3, taskID) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    internal func updatePosition(taskID: Int64, position: Int) throws {
+        try withStatement("""
+            UPDATE tasks
+            SET position = ?, revision = revision + 1
+            WHERE id = ? AND position <> ?
+            """) { statement in
+            guard sqlite3_bind_int64(statement, 1, Int64(position)) == SQLITE_OK,
+                  sqlite3_bind_int64(statement, 2, taskID) == SQLITE_OK,
+                  sqlite3_bind_int64(statement, 3, Int64(position)) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    internal func updateWeekKey(taskID: Int64, weekKey: String?) throws {
+        try updateTaskKey(
+            sql: "UPDATE tasks SET week_key = ?, revision = revision + 1 WHERE id = ?",
+            taskID: taskID,
+            value: weekKey
+        )
+    }
+
+    internal func updateMonthKey(taskID: Int64, monthKey: String?) throws {
+        try updateTaskKey(
+            sql: "UPDATE tasks SET month_key = ?, revision = revision + 1 WHERE id = ?",
+            taskID: taskID,
+            value: monthKey
+        )
+    }
+
+    private func updateTaskKey(sql: String, taskID: Int64, value: String?) throws {
+        try withStatement(sql) { statement in
+            guard bindText(value, to: statement, at: 1),
+                  sqlite3_bind_int64(statement, 2, taskID) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    private func fetchTaskList(
+        _ sql: String,
+        bind: (OpaquePointer) -> Bool
+    ) throws -> [TaskRecord] {
+        try withStatement(sql) { statement in
+            guard bind(statement) else { throw PlannerError.storageUnavailable }
+            var tasks: [TaskRecord] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    tasks.append(try self.makeTask(from: statement))
+                case SQLITE_DONE:
+                    return tasks
+                default:
+                    throw PlannerError.storageUnavailable
+                }
+            }
+        }
+    }
+}
+
+extension SQLiteStore {
+    internal func updateWeekGoal(taskID: Int64, goalID: Int64?) throws {
+        try withStatement("""
+            UPDATE tasks SET week_goal_id = ?, revision = revision + 1 WHERE id = ?
+            """) { statement in
+            guard bindInteger(goalID, to: statement, at: 1),
+                  sqlite3_bind_int64(statement, 2, taskID) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    internal func updateParent(taskID: Int64, parentID: Int64?) throws {
+        try withStatement("""
+            UPDATE tasks SET parent_task_id = ?, revision = revision + 1 WHERE id = ?
+            """) { statement in
+            guard bindInteger(parentID, to: statement, at: 1),
+                  sqlite3_bind_int64(statement, 2, taskID) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+    }
+
+    internal func hasChildTasks(taskID: Int64) throws -> Bool {
+        try withStatement("SELECT EXISTS(SELECT 1 FROM tasks WHERE parent_task_id = ?)") { statement in
+            guard sqlite3_bind_int64(statement, 1, taskID) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_ROW else {
+                throw PlannerError.storageUnavailable
+            }
+            return sqlite3_column_int(statement, 0) != 0
+        }
+    }
+
+    internal func fetchLinkedActions(goalID: Int64) throws -> [TaskRecord] {
+        try fetchTaskList("""
+            SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+            WHERE week_goal_id = ?
+            ORDER BY scheduled_start IS NULL ASC, scheduled_start ASC, position ASC, id ASC
+            """) { statement in
+            sqlite3_bind_int64(statement, 1, goalID) == SQLITE_OK
+        }
+    }
+
+    internal func fetchSubtasks(parentID: Int64) throws -> [TaskRecord] {
+        try fetchTaskList("""
+            SELECT \(SQLiteStore.taskSelectColumns) FROM tasks
+            WHERE parent_task_id = ?
+            ORDER BY position ASC, id ASC
+            """) { statement in
+            sqlite3_bind_int64(statement, 1, parentID) == SQLITE_OK
+        }
+    }
+}
