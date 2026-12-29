@@ -2,47 +2,149 @@
 
 ```text
 人工操作 → LoveLifeDesktop ─┐
-                          ├→ LoveLifeCore.PlannerService → SQLiteStore → 本机文件
+                          ├→ LoveLifeCore.PlannerService（actor）→ SQLiteStore → 本机 SQLite
 外部 Agent → lovelife ─────┘
 ```
 
-两个独立进程都链接 `LoveLifeCore`，无需启动另一端。只有核心访问 SQLite。桌面负责 SwiftUI 状态与按本地日历筛选添加时间，启动、恢复活跃及 ⌘R 时重读。CLI 负责解析和序列化。外部 Agent 只调用 CLI。以后如需 MCP，可将同一 CLI 契约包装成工具，本轮没有 MCP 或常驻服务。
+桌面与 CLI 是两个独立进程，各自链接 `LoveLifeCore`，共用同一数据库文件；无需启动另一端，也没有常驻服务或 MCP。桌面只处理 SwiftUI 状态、导航、焦点和中文反馈。CLI 只解析参数、投影字段、序列化结果和映射退出码。外部 Agent 的唯一入口是 CLI。SQLite C API 与领域 SQL 集中在 `SQLiteStore` 及 `Store+*.swift` 存储层；只读快照事务边界与批量 savepoint SQL 由服务/批量层通过 `SQLiteStore.execute` 执行，用户值全部使用参数绑定。
 
 ## 共享服务
 
-`PlannerService` 是 actor，同一实例串行执行。每次操作开短连接，跨进程利用 SQLite 锁，忙等待上限 3 秒。调用方用 `try await`，按 `PlannerError` 类型区分失败。
+`PlannerService` 是 actor，同一实例串行执行；每次操作打开短生命周期连接，提交后另一进程重读即可见。公开方法由调用方以 `try await` 调用，失败按 `PlannerError` 区分。
 
-| 调用 | 返回与约束 |
-| --- | --- |
-| `add(title:)` | 单行、去首尾空白，拒绝空标题、内部换行和 NUL。写成功返回 `TaskRecord`，同名可重复。 |
-| `list()` | `[TaskRecord]`，按写入 ID 降序，空库为空数组。 |
-| `status()` | `StoreStatus`，含 schemaVersion 与 taskCount，不输出个人路径。 |
+连接初始化顺序如下：
 
-ID 在本库内稳定。创建时间以 UTC Unix 秒入库。界面的添加日期可随本地时区变化。计划日、日期范围和周关联仍待设计。
+1. 已存在的主库先复制到 `LL-preflight-<UUID>` 临时目录，连同已有 `-wal`、但不复制 `-shm`；在副本的 `BEGIN DEFERRED` 只读快照中核对 `user_version`、`application_id = 0x4C564C46` 和 `sqlite_schema` 数量。全新路径直接建库。不兼容或未来版本在修改主库前拒绝。
+2. 打开正式连接，设置 `busy_timeout = 3000` 和 `PRAGMA foreign_keys = ON`。
+3. 在事务外执行并读回 `PRAGMA journal_mode = WAL`；`BUSY`/`LOCKED` 时每 10ms 重试，总上限 3 秒。
+4. 在 `BEGIN IMMEDIATE` 内重读版本并执行追加迁移。主库权限设为 `0600`，数据目录为 `0700`。
+
+多步写入经 `withStoreTransaction` 在同一连接、同一 `BEGIN IMMEDIATE` 事务内完成；事务闭包同步执行，不嵌套公开服务方法或再次打开连接。`dayPlan` 使用单连接 `BEGIN DEFERRED` 只读事务，让任务、改期痕迹和关联读取共享快照且不获取写锁。SQL 分层为 `Store+Tasks.swift`、`Store+Collections.swift`、`Store+Periods.swift`、`Store+History.swift` 和 `Store+Backup.swift`。
+
+### 公开接口分组
+
+以下方法均属于 `public actor PlannerService`；`add` 与 `reschedule` 带 `@discardableResult`。
+
+| 分组 | 签名 | 返回与主要约束 |
+| --- | --- | --- |
+| 初始化 | `init(environment:timeZone:now:)` | 环境、时区和时钟均可注入，均有默认值。 |
+| 状态 | `status()` / `todayString()` / `list()` | `StoreStatus` / 本地日键 / 按 ID 降序的完整 `[TaskRecord]`。 |
+| 新增与详情 | `add(title:notes:listID:start:end:weekKey:monthKey:weekGoalID:parentTaskID:)`；`task(id:)`；`updateTask(id:title:notes:)` | 标题在打开库前校验；除 `title` 外参数均可省略。详情含备注，更新参数 `nil` 表示不修改。 |
+| 状态与历史 | `complete(id:)` / `reopen(id:)` / `cancel(id:)` / `history(taskID:)` | 三状态互不连带子任务或目标；重复完成幂等。历史按事件 ID 升序，不含备注正文。 |
+| 排期与归属 | `reschedule(id:start:end:)`；`setWeekList(taskID:weekKey:)`；`setMonthList(taskID:monthKey:)` | 单日、闭区间或清除排期；改期保留 ID、目录、周月归属与关联。周键归一化为周一。 |
+| 关联 | `setWeekGoal(taskID:goalID:)`；`setParent(taskID:parentID:)`；`linkedActions(goalID:)`；`subtasks(parentID:)` | 周目标为零或一个；子任务最多一层。反查返回含备注的完整 `[TaskRecord]`。 |
+| 计划查询 | `dayPlan(date:asOf:)`；`weekPlan(containing:asOf:)`；`monthPlan(month:asOf:)`；`queryRange(from:to:asOf:)`；`overdueTasks(asOf:)` | 返回 `DayPlan`、`PeriodPlan` 或 `[PlannedTask]`；`asOf` 只影响逾期计算。 |
+| 收集与目录 | `inboxTasks()`；`listTasks(listID:)`；`setTaskList(taskID:listID:)` | 收集箱包含所有未分类任务；移动不改变排期和关联。 |
+| 目录维护 | `createCollection(kind:name:parentID:)`；`renameCollection(id:name:)`；`moveCollection(id:newParentID:)`；`setCollectionArchived(id:archived:)`；`listCollections(includeArchived:)` | 文件夹可嵌套，清单不可有子节点；自身移入优先报 `collectionCycle`，归档不删除任务。 |
+| 重排 | `reorder(scope:orderedIDs:)` | 必须给出作用域完整 ID 集合并保持无重复；只改位置实际变化的行。空 ID 列表与空作用域相等时零写入成功。 |
+| 复盘 | `periodRecord(type:key:)` / `setReview(type:key:text:)` | 日、周、月独立；空字符串表示空复盘。 |
+| 数字 | `periodNumbers(type:key:)` / `setNumber(type:key:field:value:)` / `clearNumber(type:key:field:)` | 仅周、月；缺行是未填，`0` 是明确数值；拒绝非有限数和日周期。 |
+| 批量 | `applyBatch(_:)` | 支持 `atomic`、`bestEffort` 与 `dryRun`，逐项核对可选 `expectedRevision`。 |
+| 本地保护 | `makeBackup(toDirectory:)` / `restoreBackup(fromFile:)` | 返回 `BackupInfo` / `RestoreResult`；路径必须为绝对路径。 |
+
+### 模型、日期与排序
+
+- `TaskRecord` 含 `notes`、三状态、创建/完成/取消时间、排期、周月与目录归属、目标/父任务关联、`position` 和 `revision`。`PlannedTask` 用于日、周、月、范围与逾期计划查询，额外含 `isOverdue`，但不含 `notes`；`PeriodPlan` 不含复盘或数字。
+- 日键为本地 `YYYY-MM-DD`，周键为 ISO 周一至周日中的周一日期，月键为 `YYYY-MM`。日期比较使用规范化字符串；加减天以当地正午为锚点。时间戳在库中为 UTC Unix 秒，JSON 为 ISO-8601。
+- 新任务的 `position` 为全表 `MAX(position) + 1`。重排复用作用域原有槽位；旧库重复槽位使用高于全表最大值的新槽位。实际内容或位置变化才增加 `revision`。
+- 逾期仅在任务仍为 `open` 且 `scheduledEnd < asOf/今天` 时成立；到期当天和跨昨天、今天但未结束的任务不算逾期。应用不自动顺延或复制任务。
 
 ## 持久化
 
-两端通过 `StoreLocation` 解析同一位置，默认取用户 Application Support 下的 `LoveLife/LoveLife.sqlite`。显式设置的 `LOVELIFE_DATA_DIR` 必须是绝对目录，空值与相对路径直接失败。帮助与版本不打开库。首次数据命令或桌面加载可建库。
+默认位置为 `~/Library/Application Support/LoveLife/LoveLife.sqlite`。`LOVELIFE_DATA_DIR` 必须是非空、无 NUL 的绝对目录。帮助与版本命令不打开库。
 
-`SQLiteStore.migrations` 只在末尾追加。空库从 0 升到 1，建立 `tasks(id, title, created_at)`。用 `application_id` 标识本项目，`user_version` 跟踪结构版本。升级在 `BEGIN IMMEDIATE` 内重读版本并依次执行，整批成功才提交，失败回滚。拒绝未知非空库或过新版本，不降级、不删库重建。修改已发布结构前需补旧库迁移与失败保护测试。
+`schemaVersion` 与 `PRAGMA user_version` 当前均为 **2**，`application_id` 为 `0x4C564C46`（`LVLF`）。Schema 含 5 张表：
+
+| 表 | v0.1 内容 |
+| --- | --- |
+| `tasks` | v1 的 `id/title/created_at`，加备注、状态、完成/取消时间、排期、周月键、目录/目标/父任务外键、`position`、`revision`。 |
+| `collections` | 文件夹与清单节点、父节点、名称、归档、位置和创建时间。 |
+| `period_records` | 日、周、月复盘，主键为周期类型与周期键。 |
+| `period_numbers` | 周、月任意字段名的有限 `REAL` 数值。 |
+| `task_events` | 创建、改期、状态、详情、目录、目标、父子关联历史。 |
+
+排期成对与起止顺序由两个 `tasks_schedule_insert/update` 触发器兜底，另有计划、周月、目录、关联和事件索引。v1→v2 在单个写事务内追加列与表；旧任务保留 ID、标题和创建时间，新排期字段为 `NULL`，不从创建时间推断计划日。迁移只允许末尾追加，拒绝降级。
+
+### 备份与恢复
+
+- 备份使用 SQLite Online Backup API，从已打开的源连接读取，包括尚未 checkpoint 的 WAL 页面。目标文件名带本地时间戳，使用排他创建避免同秒覆盖，文件权限 `0600`、目录 `0700`。完成后核对完整性、外键、应用标识、版本和核心表列结构；失败删除半成品。
+- 恢复输入必须是非空普通 SQLite 文件，版本为 1 或 2；只接受自洽单文件。旁边存在非空 `-wal` 时以 `invalid_backup` 拒绝，避免只读预检忽略 WAL 中的新数据。
+- 预检以 `immutable=1` 只读打开，核对 `application_id`、`user_version`、`integrity_check`、`foreign_key_check` 和 v1/v2 核心表列结构。随后在正式库同目录的临时副本上迁移并复核结构，全部通过后才以 Backup API 覆盖正式库。输入问题统一为 `invalid_backup`（exit 4）；覆盖阶段的真实 I/O 失败为 `storage_unavailable`（exit 3）。临时文件无论成功失败都会清理。
+- 桌面“本机保护”位于侧栏底部，恢复前显示破坏性二次确认。成功后先清除选中详情、Inspector 与复盘草稿周期，再刷新，防止旧脏草稿写回恢复后的库。
+
+数据库和备份当前均**未加密**。真实数据库、备份、导出与截图不得进入 Git。
 
 ## CLI
 
-使用 `lovelife [--json] <命令>`，可将 `--json` 放在命令后、字面分隔符 `--` 前。成功返回 0，stdout 为一份 UTF-8 JSON，末尾换行。失败时 stdout 为空，stderr 为 `{"error":"usage","message":"…"}` 形式。按退出码和 error 分支处理，忽略未知字段，不解析提示文本。
+语法为 `lovelife [--json] <命令> [参数]`，当前 `version` 为 **0.1.0**。`--json` 可在首个 `--` 前的任意位置重复出现且幂等；`--` 后所有 token 都是字面位置参数。未知 flag、重复 flag、位置参数数量或互斥组合错误均为 `usage` exit 2。
 
-| 命令 | JSON 示例 |
-| --- | --- |
-| `--help`、`help`、`-h` 或无参数 | `{"help":"…"}` |
-| `--version`、`version` | `{"version":"0.0.1"}` |
-| `status` | `{"schemaVersion":1,"taskCount":0}` |
-| `add "折纸船"` | `{"id":1,"title":"折纸船","createdAt":"2026-04-01T00:00:00Z"}` |
-| `list` | 上述任务对象组成的数组，空库返回 `[]` |
+成功时 exit 0，stdout 为一份 JSON（`--json`）或文本，末尾换行；失败时 stdout 为空，stderr 为一行错误 JSON 或文本。普通模型的 `nil` 可选键省略。`--fields` 投影例外：请求的键始终保留，值为 `nil` 时输出 `null`。
 
-| 退出码 | error | 建议 |
+### 命令表
+
+| 分类 | 命令与参数 | 成功 JSON / 规则 |
 | --- | --- | --- |
-| 1 | `output_error` | 输出编码失败，先核对写入结果。 |
-| 2 | `usage`、`invalid_title`、`invalid_directory` | 检查命令、标题或环境变量。 |
-| 3 | `storage_unavailable` | 检查权限、空间、文件与锁。 |
-| 4 | `incompatible_database` | 停止写入，核对目录和版本。 |
+| 基础 | `status`；`list`；`task <id>`；`inbox` | 分别为 `StoreStatus`、完整任务数组、完整任务、未分类完整任务数组。`list` 按 ID 降序，其余相关清单按 `position,id`。 |
+| 新增 | `add <标题> [--notes N] [--date D \| --from F --to T] [--list ID] [--week D] [--month YYYY-MM] [--goal ID] [--parent ID]` | 返回 `TaskRecord`。`--date` 与 `--from/--to` 互斥，范围两个 flag 必须同时出现。 |
+| 计划查询 | `day <D>`；`week <D>`；`month <YYYY-MM>`；`range <F> <T>`；`overdue` | 均可加 `--as-of D --fields f1,f2`。`day` 顶层保留 `date/items/movedAway`，`week/month` 保留 `periodType/periodKey/items`，投影只作用于 `items`。 |
+| 状态 | `complete <id>`；`reopen <id>`；`cancel <id>` | 返回更新后的 `TaskRecord`。 |
+| 详情 | `update <id> [--title T] [--notes N \| --clear-notes]` | 至少给一个编辑 flag；`--notes` 与 `--clear-notes` 互斥。 |
+| 改期 | `reschedule <id> [--date D \| --from F --to T \| --clear]` | 三种模式必须且只能给一个。 |
+| 关联 | `set-goal <taskID> <goalID>`；`clear-goal <taskID>`；`set-parent <taskID> <parentID>`；`clear-parent <taskID>` | 返回 `TaskRecord`；Core 拒绝自关联、任务循环和多层父子。 |
+| 归属 | `set-list <taskID> <listID>`；`set-inbox <taskID>`；`set-week <taskID> <D>`；`clear-week <taskID>`；`set-month <taskID> <YYYY-MM>`；`clear-month <taskID>` | 返回 `TaskRecord`，只改指定归属维度。 |
+| 反查与历史 | `list-tasks <listID>`；`subtasks <parentID>`；`actions <goalID>`；`history <taskID>` | 前三个返回含备注的 `[TaskRecord]`，不支持 `--fields`；历史返回 `[TaskEvent]`。 |
+| 重排 | `reorder <scope> <orderedIDsCSV>` | `scope` 为 `inbox`、`day:D`、`week:D`、`month:YYYY-MM`、`list:<id>`；空列表传空字符串。输出 `{"count":N,"ok":true}`。 |
+| 目录查询 | `collections [--all]` | 返回目录数组，`--all` 含归档。 |
+| 目录写入 | `collection-add --kind <folder\|list> --name <名称> [--parent ID]`；`collection-rename <id> --name <名称>` | 返回 `CollectionRecord`。 |
+| 目录移动 | `collection-move <id> [--parent ID \| --root]` | 两个 flag 二选一且必须给一个。 |
+| 归档 | `collection-archive <id>`；`collection-unarchive <id>` | 返回 `CollectionRecord`。 |
+| 复盘 | `review <day\|week\|month> <key>`；`review-set <type> <key> <文本>`；`review-clear <type> <key>` | 返回 `PeriodRecord`；周键自动归一到周一。 |
+| 数字 | `numbers <week\|month> <key>`；`number-set <type> <key> <字段名> <数值>`；`number-clear <type> <key> <字段名>` | 返回 `PeriodNumbers`。非数值及 NaN/∞ 为 `invalid_number`；`day` 一律 `invalid_period`。 |
+| 批量 | `batch (--file <路径> \| --stdin)` | 输入 `BatchRequest`，输出 `BatchResult`；两个输入 flag 必须二选一。 |
+| 保护 | `backup --to <绝对目录>`；`restore --from <绝对文件>` | 分别返回 `BackupInfo`、`RestoreResult`。 |
+| 帮助与版本 | 无参数、`help`、`--help`、`-h`；`version`、`--version` | 不打开数据库；版本为 `0.1.0`。 |
 
-Codex、Kimi 等调用时，使用参数数组传入用户标题，如 `["--json","add","--",title]`，避免拼接 shell。写入无去重语义，不盲目重试。输出可能含私人任务，调用方应限制日志和传输范围。
+`--fields` 只支持 `day/week/month/range/overdue`，白名单恰为 16 个 token：
+
+`id,title,status,isOverdue,scheduledStart,scheduledEnd,weekKey,monthKey,listID,weekGoalID,parentTaskID,createdAt,completedAt,cancelledAt,position,revision`
+
+未知 token、`notes`、`reviewText`、空段和重复 token 都报 `usage`。`range/overdue` 的每个数组元素键集合与请求集合精确相等。最小外发优先使用这些投影；`list/inbox/task/list-tasks/subtasks/actions` 会返回备注，复盘和数字必须显式读取。
+
+### 批量确认与结果
+
+`BatchRequest` 含 `mode`、`dryRun` 和 1–500 个操作。`mode` 省略才默认 `atomic`，`dryRun` 省略才默认 `false`，显式 `null` 属于结构错误。操作支持 `reschedule/complete/reopen/cancel/setGoal/setList`。`reschedule.start`、`setGoal.goalID`、`setList.listID` 的键必须出现，显式 `null` 分别表示清排期、解除目标、移回收集箱；漏键为 `invalid_batch`。
+
+- 结构错误、未知操作、空数组或超过 500 项：exit 2 `invalid_batch`，stdout 为空，零写入。
+- 请求被接受后，即使含 `failed` 或 `notExecuted` 项也 exit 0；调用方必须检查 `committed`、`dryRun` 和 `results[].status`，不能只看进程退出码。
+- `atomic` 非 dry-run 全部成功才 `committed=true`；任一项失败则整批回滚。`bestEffort` 各项独立提交，成功项 `applied`，失败项 `failed`。dry-run 始终 `committed=false`，成功模拟项为 `planned`。
+- 版本冲突项带 `code=conflict`、期望/当前版本说明及当前 `revision`。原子批回滚后应以重读结果为准。exit 3/4 的存储或保护故障不作为普通单项失败吞掉。
+
+### 错误码与退出码
+
+| 退出码 | `error` | 含义 |
+| --- | --- | --- |
+| 0 | 无 | 成功，或批量请求已被接受并处理；批量仍须看逐项结果。 |
+| 1 | `output_error` | 输出编码失败。 |
+| 2 | `usage` | 命令、flag、位置参数或字段投影用法错误。 |
+| 2 | `invalid_title` | 标题为空、含换行/NUL 或超长。 |
+| 2 | `invalid_directory` | 数据、备份或恢复路径不是合法绝对路径。 |
+| 2 | `invalid_date` | 日期格式、真实公历日或范围顺序无效。 |
+| 2 | `invalid_notes` | 备注或复盘含 NUL 或超长。 |
+| 2 | `invalid_name` | 目录/清单名称无效。 |
+| 2 | `invalid_field` | 数字字段名无效。 |
+| 2 | `invalid_number` | 数字无法解析或不是有限值。 |
+| 2 | `invalid_period` | 周期类型或键无效，包括对日记录读写数字。 |
+| 2 | `not_found` | 指定任务、目录或关联对象不存在。 |
+| 2 | `task_cycle` | 父子任务自指、成环或超过一层。 |
+| 2 | `collection_cycle` | 目录移入自身或后代。 |
+| 2 | `invalid_relation` | 目录或任务关联组合无效。 |
+| 2 | `invalid_list` | 目标不是允许写入的未归档清单。 |
+| 2 | `conflict` | 单条重排集合不匹配等状态冲突。 |
+| 2 | `invalid_batch` | 批量请求结构无效。 |
+| 3 | `storage_unavailable` | 权限、空间、锁超时或备份/恢复 I/O 故障。 |
+| 4 | `incompatible_database` | 正式库非 LVLF 或版本不受支持。 |
+| 4 | `invalid_backup` | 备份为空、损坏、结构/版本不合法或带非空 WAL 伴随文件。 |
+
+上表包含全部 18 个 `PlannerError` 映射，另列 CLI 自身的 `usage` 与 `output_error`。写入没有去重语义；遇到结果不明的故障先重读核对，不盲目重试。调用外部 Agent 时使用参数数组传标题等用户文本，例如 `["--json","add","--",title]`，避免拼接 shell。
+
+设计与执行依据：`docs/superpowers/specs/2026-12-27-lovelife-requirements-design.md`、`docs/superpowers/specs/2026-12-27-lovelife-v0.1-technical-design.md`、`docs/superpowers/plans/2026-12-27-lovelife-v0.1-development-plan.md`。
