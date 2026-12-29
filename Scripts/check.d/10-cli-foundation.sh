@@ -13,6 +13,7 @@ expect_err() {
 }
 test "$("$cli" --json status)" = '{"schemaVersion":2,"taskCount":0}'
 test "$("$cli" --json version)" = '{"version":"0.1.0"}'
+"$cli" --help | grep -q 'lovelife range 2027-02-01 2027-02-07 --fields id,title,scheduledStart'
 test "$("$cli" add "纸船" --json | plutil -extract position raw -o - -)" = "1"
 "$cli" --json add -- --json | plutil -extract title raw -o - - | grep -qx -- '--json'
 expect_err 2 usage add --unknown --json

@@ -377,8 +377,16 @@ public struct BatchRequest: Codable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try container.decodeIfPresent(BatchMode.self, forKey: .mode) ?? .atomic
-        dryRun = try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
+        if container.contains(.mode) {
+            mode = try container.decode(BatchMode.self, forKey: .mode)
+        } else {
+            mode = .atomic
+        }
+        if container.contains(.dryRun) {
+            dryRun = try container.decode(Bool.self, forKey: .dryRun)
+        } else {
+            dryRun = false
+        }
         operations = try container.decode([BatchOperation].self, forKey: .operations)
     }
 }

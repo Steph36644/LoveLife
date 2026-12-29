@@ -35,6 +35,12 @@ struct DatesTests {
         #expect(op.start == nil)
         let req = try JSONDecoder().decode(BatchRequest.self, from: Data(#"{"operations":[]}"#.utf8))
         #expect(req.mode == .atomic && req.dryRun == false)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(BatchRequest.self, from: Data(#"{"operations":[],"mode":null}"#.utf8))
+        }
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(BatchRequest.self, from: Data(#"{"operations":[],"dryRun":null}"#.utf8))
+        }
         #expect(PlannerError.invalidBackup.cliCode == "invalid_backup" && PlannerError.invalidBackup.exitCode == 4)
         #expect(PlannerError.conflict.exitCode == 2 && PlannerError.storageUnavailable.exitCode == 3)
     }

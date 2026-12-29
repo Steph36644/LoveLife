@@ -16,6 +16,8 @@ final class SQLiteStore {
             throw PlannerError.storageUnavailable
         }
 
+        try Self.preflight(url: url, migrations: migrations)
+
         var handle: OpaquePointer?
         guard sqlite3_open(url.path, &handle) == SQLITE_OK, let handle else {
             sqlite3_close(handle)
@@ -24,22 +26,6 @@ final class SQLiteStore {
         db = handle
         sqlite3_busy_timeout(db, 3_000)
         try execute("PRAGMA foreign_keys = ON")
-
-        try execute("BEGIN DEFERRED")
-        do {
-            let version = try integer("PRAGMA user_version")
-            let appID = try integer("PRAGMA application_id")
-            let schemaCount = try integer("SELECT count(*) FROM sqlite_schema")
-            let isEmpty = version == 0 && appID == 0 && schemaCount == 0
-            let isCompatible = appID == Self.applicationID && version >= 1 && version <= migrations.count
-            guard isEmpty || isCompatible else {
-                throw PlannerError.incompatibleDatabase
-            }
-            try execute("COMMIT")
-        } catch {
-            try? execute("ROLLBACK")
-            throw error
-        }
 
         try enableWAL()
         try migrate(using: migrations)
@@ -77,6 +63,73 @@ final class SQLiteStore {
 
     // "LVLF" distinguishes this store from other SQLite files in an overridden directory.
     private static let applicationID = 0x4C564C46
+
+    private static func preflight(url: URL, migrations: [String]) throws {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: url.path) else { return }
+        let scratch = fileManager.temporaryDirectory
+            .appendingPathComponent("LL-preflight-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fileManager.createDirectory(
+                at: scratch, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            throw PlannerError.storageUnavailable
+        }
+        defer { try? fileManager.removeItem(at: scratch) }
+
+        let copyURL = scratch.appendingPathComponent(url.lastPathComponent)
+        do {
+            try fileManager.copyItem(at: url, to: copyURL)
+            let walURL = URL(fileURLWithPath: url.path + "-wal")
+            if fileManager.fileExists(atPath: walURL.path) {
+                try fileManager.copyItem(
+                    at: walURL, to: URL(fileURLWithPath: copyURL.path + "-wal")
+                )
+            }
+        } catch {
+            throw PlannerError.storageUnavailable
+        }
+
+        var handle: OpaquePointer?
+        guard sqlite3_open(copyURL.path, &handle) == SQLITE_OK, let handle else {
+            sqlite3_close(handle)
+            throw PlannerError.storageUnavailable
+        }
+        defer { sqlite3_close(handle) }
+        sqlite3_busy_timeout(handle, 3_000)
+        guard sqlite3_exec(handle, "BEGIN DEFERRED", nil, nil, nil) == SQLITE_OK else {
+            throw PlannerError.storageUnavailable
+        }
+        do {
+            let version = try preflightInteger("PRAGMA user_version", on: handle)
+            let appID = try preflightInteger("PRAGMA application_id", on: handle)
+            let schemaCount = try preflightInteger("SELECT count(*) FROM sqlite_schema", on: handle)
+            let isEmpty = version == 0 && appID == 0 && schemaCount == 0
+            let isCompatible = appID == applicationID && version >= 1 && version <= migrations.count
+            guard isEmpty || isCompatible else {
+                throw PlannerError.incompatibleDatabase
+            }
+            guard sqlite3_exec(handle, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+                throw PlannerError.storageUnavailable
+            }
+        } catch {
+            sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
+            throw error
+        }
+    }
+
+    private static func preflightInteger(_ sql: String, on db: OpaquePointer) throws -> Int {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else { throw PlannerError.storageUnavailable }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw PlannerError.storageUnavailable
+        }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
 
     private func enableWAL() throws {
         let deadline = Date().addingTimeInterval(3)

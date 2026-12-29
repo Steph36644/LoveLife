@@ -93,10 +93,55 @@ struct MigrationsV2Tests {
         #expect(try Set(store.list().map(\.title)) == Set(["前一项", "保存项"]))
     }
 
+    @Test func validDeleteAndUncheckpointedWALStoresOpen() async throws {
+        let deleteDir = FileManager.default.temporaryDirectory.appendingPathComponent("LL-v1-delete-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: deleteDir) }
+        try FileManager.default.createDirectory(at: deleteDir, withIntermediateDirectories: true)
+        let deleteURL = deleteDir.appendingPathComponent("LoveLife.sqlite")
+        var deleteDB: OpaquePointer?
+        try #require(sqlite3_open(deleteURL.path, &deleteDB) == SQLITE_OK)
+        let deleteStatements = [
+            "PRAGMA journal_mode = DELETE",
+            "CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL CHECK(length(title) > 0), created_at INTEGER NOT NULL) STRICT",
+            "PRAGMA application_id = \(0x4C564C46)",
+            "PRAGMA user_version = 1",
+            "INSERT INTO tasks(title, created_at) VALUES ('DELETE 旧任务', 1)",
+        ]
+        for sql in deleteStatements {
+            try #require(sqlite3_exec(deleteDB, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        try #require(sqlite3_close(deleteDB) == SQLITE_OK)
+        let deleteService = PlannerService(environment: ["LOVELIFE_DATA_DIR": deleteDir.path])
+        #expect(try await deleteService.status() == StoreStatus(schemaVersion: 2, taskCount: 1))
+
+        let v1Dir = FileManager.default.temporaryDirectory.appendingPathComponent("LL-v1-wal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: v1Dir) }
+        let v1URL = v1Dir.appendingPathComponent("LoveLife.sqlite")
+        let legacy = try SQLiteStore(url: v1URL, migrations: SQLiteStore.v1Migrations)
+        try legacy.execute("INSERT INTO tasks(title, created_at) VALUES ('WAL 旧任务', 2)")
+        #expect(FileManager.default.fileExists(atPath: v1URL.path + "-wal"))
+        let v1Service = PlannerService(environment: ["LOVELIFE_DATA_DIR": v1Dir.path])
+        #expect(try await v1Service.status() == StoreStatus(schemaVersion: 2, taskCount: 1))
+        #expect(try legacy.status().schemaVersion == 2)
+
+        let v2Dir = FileManager.default.temporaryDirectory.appendingPathComponent("LL-v2-wal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: v2Dir) }
+        let v2URL = v2Dir.appendingPathComponent("LoveLife.sqlite")
+        let current = try SQLiteStore(url: v2URL)
+        _ = try current.insert(title: "WAL 新任务", at: 3)
+        #expect(FileManager.default.fileExists(atPath: v2URL.path + "-wal"))
+        let v2Service = PlannerService(environment: ["LOVELIFE_DATA_DIR": v2Dir.path])
+        #expect(try await v2Service.status() == StoreStatus(schemaVersion: 2, taskCount: 1))
+        #expect(try current.status().taskCount == 1)
+    }
+
     @Test func rejectedDatabaseHasNoByteOrWALChange() async throws {
         let fixtures = [
-            ["PRAGMA application_id = \(0x4C564C46)", "PRAGMA user_version = 9999"],
-            ["CREATE TABLE unrelated(name TEXT)"],
+            ["PRAGMA journal_mode = DELETE", "PRAGMA application_id = \(0x4C564C46)", "PRAGMA user_version = 9999"],
+            ["PRAGMA journal_mode = DELETE", "CREATE TABLE unrelated(name TEXT)"],
+            ["PRAGMA journal_mode = WAL", "PRAGMA application_id = \(0x4C564C46)", "PRAGMA user_version = 9999"],
+            ["PRAGMA journal_mode = WAL", "CREATE TABLE unrelated(name TEXT)"],
+            ["PRAGMA journal_mode = WAL", "PRAGMA application_id = \(0x4C564C46)", "CREATE TABLE unrelated(name TEXT)"],
         ]
         for statements in fixtures {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("LL-rejected-\(UUID().uuidString)")
@@ -105,18 +150,22 @@ struct MigrationsV2Tests {
             let url = dir.appendingPathComponent("LoveLife.sqlite")
             var db: OpaquePointer?
             try #require(sqlite3_open(url.path, &db) == SQLITE_OK)
-            for sql in statements + ["PRAGMA journal_mode = DELETE", "PRAGMA wal_checkpoint(TRUNCATE)"] {
+            for sql in statements {
                 try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
             }
+            try #require(sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil) == SQLITE_OK)
             try #require(sqlite3_close(db) == SQLITE_OK)
+            try? FileManager.default.removeItem(atPath: url.path + "-wal")
+            try? FileManager.default.removeItem(atPath: url.path + "-shm")
             let before = try Data(contentsOf: url)
+            let beforeFiles = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+            #expect(beforeFiles == ["LoveLife.sqlite"])
             let service = PlannerService(environment: ["LOVELIFE_DATA_DIR": dir.path])
             await #expect(throws: PlannerError.incompatibleDatabase) {
                 try await service.status()
             }
             #expect(try Data(contentsOf: url) == before)
-            #expect(!FileManager.default.fileExists(atPath: url.path + "-wal"))
-            #expect(!FileManager.default.fileExists(atPath: url.path + "-shm"))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() == beforeFiles)
         }
     }
 }

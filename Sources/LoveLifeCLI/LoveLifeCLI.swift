@@ -56,6 +56,10 @@ LOVELIFE_DATA_DIR 可指定独立数据目录，必须是绝对路径；帮助�
 batch 即使部分项目失败也可退出 0，必须检查 committed 和 results[].status。
 最小外发：向云端模型提供数据前先说明范围并取得同意，优先用 range/overdue/day
 配合 --fields；不要默认外发 task/list/inbox 的备注或 review/numbers 的内容。
+示例：
+  lovelife --json add "折纸船" --date 2027-02-01
+  lovelife range 2027-02-01 2027-02-07 --fields id,title,scheduledStart
+  lovelife number-set week 2027-02-01 资金 -2.5
 """
 
 @main
