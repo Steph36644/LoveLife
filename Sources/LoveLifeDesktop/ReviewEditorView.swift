@@ -4,6 +4,10 @@ import SwiftUI
 struct ReviewEditorView: View {
     @Environment(PlannerStore.self) private var store
 
+    private var isUnavailable: Bool {
+        store.isBusy || store.isLoadingSelection || store.isSavingReview || store.reviewDraftPeriod == nil
+    }
+
     var body: some View {
         @Bindable var store = store
         VStack(alignment: .leading, spacing: 10) {
@@ -19,8 +23,9 @@ struct ReviewEditorView: View {
                 .background(.background, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.25)))
                 .accessibilityLabel("复盘正文")
+                .disabled(isUnavailable)
             HStack {
-                if store.reviewDraft != (store.periodReview?.reviewText ?? "") {
+                if store.hasDirtyReview {
                     Label("有未保存复盘", systemImage: "circle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -29,13 +34,13 @@ struct ReviewEditorView: View {
                 Button("清空") {
                     Task { await store.clearReview() }
                 }
-                .disabled(store.isBusy)
+                .disabled(isUnavailable)
                 .help("立即清空并保存当前周期复盘")
                 Button("保存复盘") {
                     Task { await store.saveReview() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(store.isBusy)
+                .disabled(isUnavailable)
                 .help("保存当前周期复盘 (⌘S)")
             }
         }

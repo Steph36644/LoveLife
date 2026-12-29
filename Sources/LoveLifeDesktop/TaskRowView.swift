@@ -55,6 +55,7 @@ struct TaskRowView: View {
     @State private var showingSchedule = false
     @State private var showingLists = false
     @State private var showingGoals = false
+    @FocusState private var isFocused: Bool
 
     private var index: Int? { orderedIDs.firstIndex(of: task.id) }
 
@@ -117,7 +118,25 @@ struct TaskRowView: View {
         .padding(.horizontal, 6)
         .background(store.selectedTaskID == task.id ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
-        .onTapGesture { Task { await store.selectTask(task.id) } }
+        .focusable()
+        .focused($isFocused)
+        .onTapGesture {
+            isFocused = true
+            Task { await store.selectTask(task.id) }
+        }
+        .onKeyPress(phases: .down) { press in
+            guard isFocused, allowsEditing, !store.isBusy,
+                  press.modifiers.contains(.command), let index else { return .ignored }
+            if press.key == .upArrow {
+                move(from: index, offset: -1)
+                return .handled
+            }
+            if press.key == .downArrow {
+                move(from: index, offset: 1)
+                return .handled
+            }
+            return .ignored
+        }
         .contextMenu {
             Button("查看详情") { Task { await store.selectTask(task.id) } }
             Button("安排到日期…") { showingSchedule = true }.disabled(!allowsEditing)
@@ -148,19 +167,7 @@ struct TaskRowView: View {
         }
         .sheet(isPresented: $showingGoals) {
             GoalPickerView(actionID: task.id, initialDay: task.scheduledStart ?? currentSelectionDay) { goalID in
-                mutate { _ = try await $0.setWeekGoal(taskID: task.id, goalID: goalID) }
-            }
-        }
-        .background {
-            if store.selectedTaskID == task.id, let index {
-                Button("上移所选任务") { move(from: index, offset: -1) }
-                    .keyboardShortcut(.upArrow, modifiers: .command)
-                    .disabled(store.isBusy || !allowsEditing || index == 0)
-                    .hidden()
-                Button("下移所选任务") { move(from: index, offset: 1) }
-                    .keyboardShortcut(.downArrow, modifiers: .command)
-                    .disabled(store.isBusy || !allowsEditing || index == orderedIDs.count - 1)
-                    .hidden()
+                await store.runMutation { _ = try await $0.setWeekGoal(taskID: task.id, goalID: goalID) }
             }
         }
     }
@@ -301,7 +308,7 @@ struct ScheduleEditorSheet: View {
             } else {
                 start = DesktopDate.date(from: store.todayKey)
                 end = start
-                mode = .none
+                mode = .single
             }
         }
         .onExitCommand { dismiss() }
@@ -311,8 +318,8 @@ struct ScheduleEditorSheet: View {
         let startKey = mode == .none ? nil : DesktopDate.day(from: start)
         let endKey = mode == .range ? DesktopDate.day(from: end) : startKey
         Task {
-            await store.runMutation { try await $0.reschedule(id: task.id, start: startKey, end: endKey) }
-            dismiss()
+            let succeeded = await store.runMutation { try await $0.reschedule(id: task.id, start: startKey, end: endKey) }
+            if succeeded { dismiss() }
         }
     }
 }
@@ -343,8 +350,8 @@ struct ListPickerSheet: View {
                 Button("移动") {
                     let listID = selection == -1 ? nil : selection
                     Task {
-                        await store.runMutation { _ = try await $0.setTaskList(taskID: taskID, listID: listID) }
-                        dismiss()
+                        let succeeded = await store.runMutation { _ = try await $0.setTaskList(taskID: taskID, listID: listID) }
+                        if succeeded { dismiss() }
                     }
                 }
                 .buttonStyle(.borderedProminent)

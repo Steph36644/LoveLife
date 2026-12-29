@@ -239,7 +239,7 @@ private struct CollectionEditorView: View {
     private func save() {
         let newName = name
         Task {
-            await store.runMutation { service in
+            let succeeded = await store.runMutation { service in
                 switch state.mode {
                 case .folder:
                     _ = try await service.createCollection(kind: .folder, name: newName, parentID: state.parentID)
@@ -250,7 +250,7 @@ private struct CollectionEditorView: View {
                     _ = try await service.renameCollection(id: id, name: newName)
                 }
             }
-            dismiss()
+            if succeeded { dismiss() }
         }
     }
 }
@@ -284,10 +284,10 @@ private struct CollectionMoveView: View {
                 Button("移动") {
                     let parentID = parent == -1 ? nil : parent
                     Task {
-                        await store.runMutation {
+                        let succeeded = await store.runMutation {
                             _ = try await $0.moveCollection(id: state.collection.id, newParentID: parentID)
                         }
-                        dismiss()
+                        if succeeded { dismiss() }
                     }
                 }
                 .buttonStyle(.borderedProminent)

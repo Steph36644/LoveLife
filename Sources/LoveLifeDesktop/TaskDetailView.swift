@@ -35,12 +35,12 @@ struct TaskDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
-                detailsSection
-                statusSection
-                scheduleSection
-                listSection
-                relationSection
-                subtasksSection
+                detailsSection.disabled(isReadOnly)
+                statusSection.disabled(isReadOnly)
+                scheduleSection.disabled(isReadOnly)
+                listSection.disabled(isReadOnly)
+                relationSection.disabled(isReadOnly)
+                subtasksSection.disabled(isReadOnly)
                 historySection
                 if hasUnsavedDetails {
                     Label("有未保存修改；切换任务不会自动写入标题或备注。", systemImage: "exclamationmark.circle")
@@ -50,20 +50,21 @@ struct TaskDetailView: View {
             .padding(16)
         }
         .frame(minWidth: 320)
-        .disabled(isReadOnly)
         .navigationTitle("任务详情")
         .onAppear(perform: resetDrafts)
         .onChange(of: task.id) { _, _ in resetDrafts() }
         .onChange(of: task.revision) { _, _ in
             if !hasUnsavedDetails { resetDrafts() }
         }
-        .onExitCommand { resetDrafts() }
+        .onExitCommand {
+            if hasUnsavedDetails { resetDrafts() } else { store.setInspectorPresented(false) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .loveLifeSaveActiveEditors)) { _ in
-            if hasUnsavedDetails { saveDetails() } else { Task { await store.saveReview() } }
+            if hasUnsavedDetails { saveDetails() }
         }
         .sheet(isPresented: $showingGoals) {
             GoalPickerView(actionID: task.id, initialDay: task.scheduledStart ?? selectionDay) { goalID in
-                mutate { _ = try await $0.setWeekGoal(taskID: task.id, goalID: goalID) }
+                await store.runMutation { _ = try await $0.setWeekGoal(taskID: task.id, goalID: goalID) }
             }
         }
         .sheet(isPresented: $showingParentPicker) {
@@ -75,7 +76,7 @@ struct TaskDetailView: View {
         HStack {
             Label("任务 #\(task.id)", systemImage: "doc.text").font(.headline)
             Spacer()
-            Button("关闭详情", systemImage: "xmark") { Task { await store.selectTask(nil) } }
+            Button("关闭详情", systemImage: "xmark") { store.setInspectorPresented(false) }
                 .labelStyle(.iconOnly)
                 .help("关闭详情")
                 .accessibilityLabel("关闭详情")
@@ -213,6 +214,9 @@ struct TaskDetailView: View {
 
     private var subtasksSection: some View {
         section("子任务") {
+            if let error = store.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            }
             if let parentID = task.parentTaskID {
                 HStack {
                     Text("父任务")
@@ -237,6 +241,8 @@ struct TaskDetailView: View {
                             }
                             .labelStyle(.iconOnly)
                             .disabled(store.isBusy)
+                            .help(subtask.status == .open ? "完成子任务" : "重新打开子任务")
+                            .accessibilityLabel(subtask.status == .open ? "完成子任务" : "重新打开子任务")
                             Button(subtask.title) { Task { await store.selectTask(subtask.id) } }.buttonStyle(.plain)
                             Spacer()
                             Button("解除父子关系", systemImage: "minus.circle") {
@@ -327,8 +333,8 @@ struct TaskDetailView: View {
         let newTitle = title
         let newNotes = notes
         Task {
-            await store.runMutation { _ = try await $0.updateTask(id: task.id, title: newTitle, notes: newNotes) }
-            if store.errorMessage == nil {
+            let succeeded = await store.runMutation { _ = try await $0.updateTask(id: task.id, title: newTitle, notes: newNotes) }
+            if succeeded {
                 originalTitle = newTitle
                 originalNotes = newNotes
             }
@@ -338,9 +344,10 @@ struct TaskDetailView: View {
     private func addSubtask() {
         let newTitle = newSubtask.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !newTitle.isEmpty else { return }
+        store.clearError()
         Task {
-            await store.runMutation { _ = try await $0.add(title: newTitle, parentTaskID: task.id) }
-            if store.errorMessage == nil { newSubtask = "" }
+            let succeeded = await store.runMutation { _ = try await $0.add(title: newTitle, parentTaskID: task.id) }
+            if succeeded { newSubtask = "" }
         }
     }
 
@@ -407,6 +414,7 @@ private struct ParentTaskPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     let taskID: Int64
     @State private var rawParentID = ""
+    @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -415,8 +423,11 @@ private struct ParentTaskPickerSheet: View {
             TextField("父任务 ID", text: $rawParentID)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(save)
-            Text("服务端会拒绝自身、超一层或形成环的关联；失败原因显示在主窗口。")
+            Text("服务端会拒绝自身、超一层或形成环的关联；失败原因显示在下方。")
                 .font(.caption).foregroundStyle(.secondary)
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            }
             HStack {
                 Button("取消") { dismiss() }
                 Spacer()
@@ -427,14 +438,20 @@ private struct ParentTaskPickerSheet: View {
         }
         .padding(22)
         .frame(width: 440)
+        .onAppear {
+            errorMessage = nil
+            store.clearError()
+        }
         .onExitCommand { dismiss() }
     }
 
     private func save() {
         guard let parentID = Int64(rawParentID) else { return }
+        errorMessage = nil
+        store.clearError()
         Task {
-            await store.runMutation { _ = try await $0.setParent(taskID: taskID, parentID: parentID) }
-            if store.errorMessage == nil { dismiss() }
+            let succeeded = await store.runMutation { _ = try await $0.setParent(taskID: taskID, parentID: parentID) }
+            if succeeded { dismiss() } else { errorMessage = store.errorMessage }
         }
     }
 }

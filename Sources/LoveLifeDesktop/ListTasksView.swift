@@ -9,11 +9,24 @@ struct ListTasksView: View {
     @FocusState private var titleFocused: Bool
 
     private var collection: CollectionRecord? { store.collection(id: listID) }
-    private var isArchived: Bool { collection?.archived ?? false }
+    private var isArchived: Bool { collection?.archived ?? true }
+    private var breadcrumb: String {
+        var names: [String] = []
+        var visited: Set<Int64> = []
+        var current = collection
+        while let item = current, visited.insert(item.id).inserted, names.count < 32 {
+            names.append(item.name)
+            current = item.parentID.flatMap { store.collection(id: $0) }
+        }
+        return names.reversed().joined(separator: " / ")
+    }
     private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if !breadcrumb.isEmpty {
+                Text(breadcrumb).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            }
             HStack {
                 Label(collection?.name ?? "清单 #\(listID)", systemImage: "list.bullet")
                     .font(.largeTitle.bold())
@@ -74,8 +87,8 @@ struct ListTasksView: View {
         guard !store.isBusy, !isArchived else { return }
         let title = draft
         Task {
-            await store.runMutation { _ = try await $0.add(title: title, listID: listID) }
-            if store.errorMessage == nil { draft = "" }
+            let succeeded = await store.runMutation { _ = try await $0.add(title: title, listID: listID) }
+            if succeeded { draft = "" }
             titleFocused = true
         }
     }

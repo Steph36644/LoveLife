@@ -7,7 +7,7 @@ struct GoalPickerView: View {
 
     let actionID: Int64
     let initialDay: String?
-    let onSelect: (Int64?) -> Void
+    let onSelect: (Int64?) async -> Bool
 
     @State private var weekKey = ""
     @State private var plan: PeriodPlan?
@@ -64,8 +64,9 @@ struct GoalPickerView: View {
                 } else {
                     List(items) { item in
                         Button {
-                            onSelect(item.id)
-                            dismiss()
+                            Task {
+                                if await onSelect(item.id) { dismiss() }
+                            }
                         } label: {
                             HStack {
                                 Image(systemName: "target").foregroundStyle(.teal)
@@ -89,8 +90,9 @@ struct GoalPickerView: View {
             Divider()
             HStack {
                 Button("不关联周目标") {
-                    onSelect(nil)
-                    dismiss()
+                    Task {
+                        if await onSelect(nil) { dismiss() }
+                    }
                 }
                 .disabled(store.isBusy)
                 Spacer()

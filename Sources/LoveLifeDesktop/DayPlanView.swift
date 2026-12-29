@@ -56,7 +56,14 @@ struct DayPlanView: View {
             .padding(24)
         }
         .sheet(isPresented: $showingGoals) {
-            GoalPickerView(actionID: 0, initialDay: date) { goalID = $0 }
+            GoalPickerView(actionID: 0, initialDay: date) { selectedID in
+                goalID = selectedID
+                return true
+            }
+        }
+        .onChange(of: date) { _, _ in
+            draft = ""
+            goalID = nil
         }
     }
 
@@ -147,10 +154,10 @@ struct DayPlanView: View {
         let title = draft
         let linkedGoal = goalID
         Task {
-            await store.runMutation {
+            let succeeded = await store.runMutation {
                 _ = try await $0.add(title: title, start: date, end: date, weekGoalID: linkedGoal)
             }
-            if store.errorMessage == nil {
+            if succeeded {
                 draft = ""
                 goalID = nil
             }

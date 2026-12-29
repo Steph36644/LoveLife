@@ -62,8 +62,8 @@ struct InboxView: View {
         guard !store.isBusy else { return }
         let title = draft
         Task {
-            await store.runMutation { _ = try await $0.add(title: title) }
-            if store.errorMessage == nil { draft = "" }
+            let succeeded = await store.runMutation { _ = try await $0.add(title: title) }
+            if succeeded { draft = "" }
             titleFocused = true
         }
     }

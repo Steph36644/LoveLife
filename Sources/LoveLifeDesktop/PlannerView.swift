@@ -6,7 +6,6 @@ struct PlannerView: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        @Bindable var store = store
         NavigationSplitView {
             SidebarView()
         } detail: {
@@ -21,7 +20,7 @@ struct PlannerView: View {
                     }
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(.orange.opacity(0.1))
-                } else if let error = store.errorMessage {
+                } else if let error = store.errorMessage, store.hasVisibleCache {
                     HStack(alignment: .top) {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
@@ -39,38 +38,33 @@ struct PlannerView: View {
             .toolbar {
                 ToolbarItemGroup {
                     Button("刷新", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
-                        .keyboardShortcut("r")
                         .help("重新读取本机任务 (⌘R)")
                         .accessibilityLabel("刷新")
                         .disabled(store.isBusy)
-                    Button(store.selectedTaskID == nil ? "显示详情" : "隐藏详情", systemImage: "sidebar.trailing") {
-                        if store.selectedTaskID == nil {
-                            if let id = firstVisibleTaskID { Task { await store.selectTask(id) } }
-                        } else {
-                            Task { await store.selectTask(nil) }
+                    Button(store.isInspectorPresented ? "隐藏详情" : "显示详情", systemImage: "sidebar.trailing") {
+                        if store.isInspectorPresented {
+                            store.setInspectorPresented(false)
+                        } else if store.selectedTaskID != nil {
+                            store.setInspectorPresented(true)
+                        } else if let id = firstVisibleTaskID {
+                            Task { await store.selectTask(id) }
                         }
                     }
                     .help("显示或隐藏任务详情")
                     .accessibilityLabel("显示或隐藏任务详情")
-                    .disabled(store.selectedTaskID == nil && firstVisibleTaskID == nil)
-                    Button("保存当前内容", systemImage: "square.and.arrow.down") {
-                        if store.selectedTaskDetail != nil {
-                            NotificationCenter.default.post(name: .loveLifeSaveActiveEditors, object: nil)
-                        } else {
-                            Task { await store.saveReview() }
-                        }
-                    }
-                    .keyboardShortcut("s")
-                    .hidden()
-                    .disabled(store.isBusy)
+                    .disabled(!store.isInspectorPresented && store.selectedTaskID == nil && firstVisibleTaskID == nil)
                 }
             }
             .inspector(isPresented: Binding(
-                get: { store.selectedTaskID != nil && store.selectedTaskDetail != nil },
-                set: { shown in if !shown { Task { await store.selectTask(nil) } } }
+                get: { store.isInspectorPresented },
+                set: { store.setInspectorPresented($0) }
             )) {
                 if let detail = store.selectedTaskDetail {
                     TaskDetailView(detail: detail)
+                        .inspectorColumnWidth(min: 320, ideal: 360, max: 460)
+                } else {
+                    ProgressView("正在读取任务详情…")
+                        .frame(minWidth: 320)
                         .inspectorColumnWidth(min: 320, ideal: 360, max: 460)
                 }
             }
@@ -90,6 +84,7 @@ struct PlannerView: View {
                 Text(store.errorMessage ?? "请重试")
             } actions: {
                 Button("重试") { Task { await store.refresh() } }
+                    .disabled(store.isBusy)
             }
         } else if !store.hasVisibleCache {
             ProgressView("正在读取本机计划…")

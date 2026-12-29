@@ -14,6 +14,19 @@ struct LoveLifeDesktop: App {
                 .frame(minWidth: 920, minHeight: 560)
         }
         .defaultSize(width: 1120, height: 700)
+        .commands {
+            CommandMenu("计划") {
+                Button("刷新计划") { Task { await store.refresh() } }
+                    .keyboardShortcut("r")
+                    .disabled(store.isBusy)
+                Button("保存当前修改与复盘") {
+                    NotificationCenter.default.post(name: .loveLifeSaveActiveEditors, object: nil)
+                    Task { await store.saveReview() }
+                }
+                .keyboardShortcut("s")
+                .disabled(store.isBusy || store.isSavingReview || store.isLoadingSelection)
+            }
+        }
     }
 }
 

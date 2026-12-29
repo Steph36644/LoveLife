@@ -101,6 +101,9 @@ final class PlannerStore {
     var selection: SidebarItem
     var todayKey: String
     var isBusy = false
+    var isLoadingSelection = false
+    var isSavingReview = false
+    var isInspectorPresented = false
     var isLoaded = false
     var errorMessage: String?
     var isShowingStaleData = false
@@ -111,14 +114,21 @@ final class PlannerStore {
     var periodReview: PeriodRecord?
     var periodNumbers: PeriodNumbers?
     var collections: [CollectionRecord] = []
+    var allCollections: [CollectionRecord] = []
     var selectedTaskID: Int64?
     var selectedTaskDetail: TaskDetailState?
     var reviewDraft = ""
+    var reviewDraftPeriod: PeriodType?
+    var reviewDraftPeriodKey: String?
     var goalTitleCache: [Int64: String] = [:]
     var includeArchivedCollections = false
 
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var detailGeneration = 0
+    @ObservationIgnored private var navigationGeneration = 0
+    @ObservationIgnored private var reviewSaveGeneration = 0
+    @ObservationIgnored private var reviewBaselineText = ""
+    @ObservationIgnored private var loadedSelection: SidebarItem?
     private var listItemsID: Int64?
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -147,16 +157,22 @@ final class PlannerStore {
         }
     }
 
+    var hasDirtyReview: Bool {
+        reviewDraftPeriod != nil && reviewDraftPeriodKey != nil && reviewDraft != reviewBaselineText
+    }
+
     func refresh() async {
         refreshGeneration += 1
         let generation = refreshGeneration
-        let previousReview = periodReview
-        let previousDraft = reviewDraft
+        let refreshingSelection = selection
+        let detailID = selectedTaskID
+        let expectedDetailGeneration = detailGeneration
+        if loadedSelection != refreshingSelection { isLoadingSelection = true }
         do {
             let today = await service.todayString()
             let inbox = try await service.inboxTasks()
-            let collections = try await service.listCollections(includeArchived: includeArchivedCollections)
-            async let detail = loadDetail(id: selectedTaskID)
+            let allCollections = try await service.listCollections(includeArchived: true)
+            async let detail = loadDetail(id: detailID)
 
             var day: DayPlan?
             var period: PeriodPlan?
@@ -164,7 +180,7 @@ final class PlannerStore {
             var review: PeriodRecord?
             var numbers: PeriodNumbers?
 
-            switch selection {
+            switch refreshingSelection {
             case .inbox:
                 break
             case .day(let key):
@@ -186,30 +202,32 @@ final class PlannerStore {
             guard generation == refreshGeneration else { return }
             todayKey = today
             self.inbox = inbox
-            self.collections = collections
+            self.allCollections = allCollections
+            collections = includeArchivedCollections ? allCollections : allCollections.filter { !$0.archived }
             dayPlan = day
             periodPlan = period
             listItems = list
-            if case .list(let id) = selection { listItemsID = id } else { listItemsID = nil }
+            if case .list(let id) = refreshingSelection { listItemsID = id } else { listItemsID = nil }
+            updateReview(record: review)
             periodReview = review
             periodNumbers = numbers
-            if previousReview?.periodType == review?.periodType,
-               previousReview?.periodKey == review?.periodKey,
-               previousDraft != (previousReview?.reviewText ?? "") {
-                reviewDraft = previousDraft
-            } else {
-                reviewDraft = review?.reviewText ?? ""
-            }
-            if let loadedDetail {
+            if detailGeneration == expectedDetailGeneration, detailID == selectedTaskID,
+               let loadedDetail {
                 selectedTaskDetail = loadedDetail.value
-                if loadedDetail.wasNotFound { selectedTaskID = nil }
+                if loadedDetail.wasNotFound {
+                    selectedTaskID = nil
+                    isInspectorPresented = false
+                }
             }
             goalTitleCache = [:]
             isLoaded = true
+            loadedSelection = refreshingSelection
+            isLoadingSelection = false
             errorMessage = nil
             isShowingStaleData = false
         } catch {
             guard generation == refreshGeneration else { return }
+            isLoadingSelection = false
             errorMessage = error.localizedDescription
             isShowingStaleData = hasVisibleCache
         }
@@ -217,48 +235,76 @@ final class PlannerStore {
 
     func select(_ item: SidebarItem) async {
         guard item != selection else { return }
-        guard await saveDirtyReviewIfNeeded() else { return }
+        navigationGeneration += 1
+        let generation = navigationGeneration
+        guard await saveDirtyReviewIfNeeded(), generation == navigationGeneration else { return }
         selection = item
+        isLoadingSelection = true
         await refresh()
     }
 
     func selectTask(_ id: Int64?) async {
-        guard id != selectedTaskID else { return }
-        guard await saveDirtyReviewIfNeeded() else { return }
-        selectedTaskID = id
-        detailGeneration += 1
-        let generation = detailGeneration
         guard let id else {
+            detailGeneration += 1
+            selectedTaskID = nil
             selectedTaskDetail = nil
+            isInspectorPresented = false
             return
         }
+        if id == selectedTaskID {
+            isInspectorPresented = true
+            return
+        }
+        guard await saveDirtyReviewIfNeeded() else { return }
+        detailGeneration += 1
+        let generation = detailGeneration
+        isInspectorPresented = true
         do {
             let detail = try await makeDetail(id: id)
-            guard generation == detailGeneration, selectedTaskID == id else { return }
+            guard generation == detailGeneration else { return }
+            selectedTaskID = id
             selectedTaskDetail = detail
         } catch PlannerError.notFound {
             guard generation == detailGeneration else { return }
-            selectedTaskDetail = nil
             selectedTaskID = nil
+            selectedTaskDetail = nil
+            isInspectorPresented = false
         } catch {
             guard generation == detailGeneration else { return }
             setError(error.localizedDescription)
         }
     }
 
+    func setInspectorPresented(_ presented: Bool) {
+        isInspectorPresented = presented
+    }
+
+    @discardableResult
     func saveDirtyReviewIfNeeded() async -> Bool {
-        guard let period = currentPeriod else { return true }
-        let savedText = periodReview?.reviewText ?? ""
-        guard periodReview != nil, reviewDraft != savedText else { return true }
-        guard !isBusy else {
-            setError("当前操作完成后才能保存复盘并切换")
-            return false
-        }
+        guard hasDirtyReview else { return true }
+        return await writeReview(text: reviewDraft)
+    }
+
+    @discardableResult
+    func saveReview() async -> Bool {
+        guard reviewDraftPeriod != nil, reviewDraftPeriodKey != nil else { return false }
+        return await writeReview(text: reviewDraft)
+    }
+
+    @discardableResult
+    func clearReview() async -> Bool {
+        guard reviewDraftPeriod != nil, reviewDraftPeriodKey != nil else { return false }
+        return await writeReview(text: "")
+    }
+
+    @discardableResult
+    func runMutation(_ op: @escaping (PlannerService) async throws -> Void) async -> Bool {
+        guard !isBusy else { return false }
         isBusy = true
         defer { isBusy = false }
         do {
-            periodReview = try await service.setReview(type: period.type, key: period.key, text: reviewDraft)
-            errorMessage = nil
+            try await op(service)
+            await refresh()
             return true
         } catch {
             setError(error.localizedDescription)
@@ -266,33 +312,14 @@ final class PlannerStore {
         }
     }
 
-    func saveReview() async {
-        guard let period = currentPeriod else { return }
-        let text = reviewDraft
-        await runMutation { service in
-            _ = try await service.setReview(type: period.type, key: period.key, text: text)
-        }
-    }
-
-    func clearReview() async {
-        reviewDraft = ""
-        await saveReview()
-    }
-
-    func runMutation(_ op: @escaping (PlannerService) async throws -> Void) async {
-        guard !isBusy else { return }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            try await op(service)
-            await refresh()
-        } catch {
-            setError(error.localizedDescription)
-        }
-    }
-
     func setError(_ message: String) {
         errorMessage = message
+        isShowingStaleData = false
+    }
+
+    func clearError() {
+        errorMessage = nil
+        isShowingStaleData = false
     }
 
     func goalTitle(for id: Int64) async -> String? {
@@ -307,7 +334,7 @@ final class PlannerStore {
     }
 
     func collection(id: Int64) -> CollectionRecord? {
-        collections.first { $0.id == id }
+        allCollections.first { $0.id == id }
     }
 
     func folderTree() -> [FolderNode] {
@@ -324,7 +351,7 @@ final class PlannerStore {
         var result: Set<Int64> = [id]
         var pending = [id]
         while let current = pending.popLast() {
-            for child in collections where child.parentID == current && !result.contains(child.id) {
+            for child in allCollections where child.parentID == current && !result.contains(child.id) {
                 result.insert(child.id)
                 pending.append(child.id)
             }
@@ -345,6 +372,48 @@ final class PlannerStore {
     func moveMonth(by amount: Int) async {
         guard case .month(let key) = selection else { return }
         await select(.month(DesktopDate.addingMonths(key, amount)))
+    }
+
+    private func writeReview(text: String) async -> Bool {
+        guard let type = reviewDraftPeriod, let key = reviewDraftPeriodKey else { return false }
+        reviewSaveGeneration += 1
+        let generation = reviewSaveGeneration
+        isSavingReview = true
+        do {
+            let record = try await service.setReview(type: type, key: key, text: text)
+            guard generation == reviewSaveGeneration else { return true }
+            isSavingReview = false
+            if reviewDraftPeriod == type, reviewDraftPeriodKey == key {
+                reviewDraft = text
+                reviewBaselineText = text
+                if periodReview?.periodType == type, periodReview?.periodKey == key {
+                    periodReview = record
+                }
+            }
+            errorMessage = nil
+            return true
+        } catch {
+            guard generation == reviewSaveGeneration else { return false }
+            isSavingReview = false
+            setError(error.localizedDescription)
+            return false
+        }
+    }
+
+    private func updateReview(record: PeriodRecord?) {
+        guard let record else {
+            reviewDraft = ""
+            reviewDraftPeriod = nil
+            reviewDraftPeriodKey = nil
+            reviewBaselineText = ""
+            return
+        }
+        let isSamePeriod = reviewDraftPeriod == record.periodType && reviewDraftPeriodKey == record.periodKey
+        let preserveDraft = isSamePeriod && hasDirtyReview
+        reviewDraftPeriod = record.periodType
+        reviewDraftPeriodKey = record.periodKey
+        if !preserveDraft { reviewDraft = record.reviewText }
+        reviewBaselineText = record.reviewText
     }
 
     private func makeDetail(id: Int64) async throws -> TaskDetailState {

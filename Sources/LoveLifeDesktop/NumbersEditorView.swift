@@ -7,6 +7,8 @@ struct NumbersEditorView: View {
     let key: String
 
     @State private var drafts: [String: String] = [:]
+    @State private var baselineValues: [String: Double] = [:]
+    @State private var dirtyFields: Set<String> = []
     @State private var errors: [String: String] = [:]
     @State private var newField = ""
 
@@ -33,7 +35,7 @@ struct NumbersEditorView: View {
                             Text(field).frame(width: 110, alignment: .leading)
                             TextField("未填", text: Binding(
                                 get: { drafts[field] ?? "" },
-                                set: { drafts[field] = $0; errors[field] = nil }
+                                set: { updateDraft(field, text: $0) }
                             ))
                             .textFieldStyle(.roundedBorder)
                             .accessibilityLabel("数字字段 \(field)")
@@ -65,59 +67,77 @@ struct NumbersEditorView: View {
         .onAppear(perform: resetDrafts)
         .onChange(of: key) { _, _ in resetDrafts() }
         .onChange(of: type) { _, _ in resetDrafts() }
-        .onChange(of: store.periodNumbers) { _, _ in
-            for field in values.keys where drafts[field] == nil {
-                drafts[field] = format(values[field])
-            }
+        .onChange(of: store.periodNumbers) { _, _ in synchronizeDrafts() }
+    }
+
+    private func updateDraft(_ field: String, text: String) {
+        drafts[field] = text
+        errors[field] = nil
+        if let baseline = baselineValues[field], text == format(baseline) {
+            dirtyFields.remove(field)
+        } else {
+            dirtyFields.insert(field)
         }
     }
 
     private func addField() {
         let field = newField.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !field.isEmpty else { return }
-        drafts[field] = values[field].map(format) ?? ""
-        errors[field] = nil
+        if drafts[field] != nil || values[field] != nil {
+            errors[field] = "字段已存在，可直接编辑现有行"
+        } else {
+            drafts[field] = ""
+            dirtyFields.insert(field)
+            errors[field] = nil
+        }
         newField = ""
     }
 
     private func saveAll() {
-        for field in fields {
-            let raw = drafts[field] ?? ""
-            guard isValid(raw) else {
-                errors[field] = "请输入有效数字，留空表示未填"
-                continue
-            }
+        for field in fields where !isValid(drafts[field] ?? "") {
+            errors[field] = "请输入有效数字，留空表示未填"
         }
         guard fields.allSatisfy({ isValid(drafts[$0] ?? "") }) else { return }
         Task {
             for field in fields {
-                await save(field)
-                if store.errorMessage != nil { break }
+                let succeeded = await save(field)
+                if !succeeded { break }
             }
         }
     }
 
     private func save(_ field: String) {
-        let raw = drafts[field] ?? ""
-        guard isValid(raw) else {
+        guard isValid(drafts[field] ?? "") else {
             errors[field] = "请输入有效数字，留空表示未填"
             return
         }
         Task { await save(field) }
     }
 
-    private func save(_ field: String) async {
+    @discardableResult
+    private func save(_ field: String) async -> Bool {
         let raw = (drafts[field] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty {
-            await store.runMutation { _ = try await $0.clearNumber(type: type, key: key, field: field) }
-            if store.errorMessage == nil {
-                drafts[field] = ""
-                if !values.keys.contains(field) { drafts.removeValue(forKey: field) }
+            let succeeded = await store.runMutation {
+                _ = try await $0.clearNumber(type: type, key: key, field: field)
             }
-        } else if let value = Double(raw), value.isFinite {
-            await store.runMutation { _ = try await $0.setNumber(type: type, key: key, field: field, value: value) }
-            if store.errorMessage == nil { drafts[field] = format(value) }
+            if succeeded {
+                drafts.removeValue(forKey: field)
+                dirtyFields.remove(field)
+                errors[field] = nil
+            }
+            return succeeded
         }
+        guard let value = Double(raw), value.isFinite else { return false }
+        let succeeded = await store.runMutation {
+            _ = try await $0.setNumber(type: type, key: key, field: field, value: value)
+        }
+        if succeeded {
+            drafts[field] = format(value)
+            dirtyFields.remove(field)
+            errors[field] = nil
+        }
+        return succeeded
     }
 
     private func isValid(_ raw: String) -> Bool {
@@ -127,10 +147,25 @@ struct NumbersEditorView: View {
     }
 
     private func resetDrafts() {
+        baselineValues = values
         drafts = values.reduce(into: [:]) { result, entry in
             result[entry.key] = format(entry.value)
         }
+        dirtyFields = []
         errors = [:]
+    }
+
+    private func synchronizeDrafts() {
+        let newValues = values
+        for field in Array(drafts.keys) where newValues[field] == nil && baselineValues[field] != nil && !dirtyFields.contains(field) {
+            drafts.removeValue(forKey: field)
+            errors[field] = nil
+        }
+        for (field, value) in newValues where !dirtyFields.contains(field) {
+            drafts[field] = format(value)
+            errors[field] = nil
+        }
+        baselineValues = newValues
     }
 
     private func format(_ value: Double?) -> String {

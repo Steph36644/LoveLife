@@ -95,14 +95,14 @@ struct PeriodPlanView: View {
         guard !store.isBusy else { return }
         let title = draft
         Task {
-            await store.runMutation { service in
+            let succeeded = await store.runMutation { service in
                 if type == .week {
                     _ = try await service.add(title: title, weekKey: key)
                 } else {
                     _ = try await service.add(title: title, monthKey: key)
                 }
             }
-            if store.errorMessage == nil { draft = "" }
+            if succeeded { draft = "" }
             titleFocused = true
         }
     }
@@ -151,6 +151,9 @@ private struct PeriodTaskRow: View {
         }
         .onChange(of: expanded) { _, isExpanded in
             if isExpanded { Task { await loadActions() } }
+        }
+        .onChange(of: store.periodPlan) { _, _ in
+            if expanded { Task { await loadActions() } }
         }
     }
 
