@@ -1,32 +1,5 @@
 import Foundation
 
-public struct TaskRecord: Identifiable, Encodable, Equatable, Sendable {
-    public let id: Int64
-    public let title: String
-    public let createdAt: Date
-}
-
-public struct StoreStatus: Encodable, Equatable, Sendable {
-    public let schemaVersion: Int
-    public let taskCount: Int
-}
-
-public enum PlannerError: Error, LocalizedError {
-    case invalidTitle
-    case invalidDirectory
-    case incompatibleDatabase
-    case storageUnavailable
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidTitle: "请输入非空的单行任务标题。"
-        case .invalidDirectory: "LOVELIFE_DATA_DIR 必须是绝对目录路径。"
-        case .incompatibleDatabase: "无法识别此数据库或版本过新，请检查数据目录和应用版本。"
-        case .storageUnavailable: "无法访问本机数据库，请检查权限、可用空间或稍后重试。"
-        }
-    }
-}
-
 enum StoreLocation {
     static func databaseURL(environment: [String: String]) throws -> URL {
         let directory: URL
@@ -46,18 +19,30 @@ enum StoreLocation {
 }
 
 public actor PlannerService {
-    private let databaseURL: Result<URL, Error>
+    internal let databaseURL: Result<URL, Error>
+    internal let timeZone: TimeZone
+    internal let now: @Sendable () -> Date
 
-    public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    public init(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        timeZone: TimeZone = .current,
+        now: @Sendable @escaping () -> Date = { Date() }
+    ) {
         databaseURL = Result { try StoreLocation.databaseURL(environment: environment) }
+        self.timeZone = timeZone
+        self.now = now
     }
 
-    private func openStore() throws -> SQLiteStore {
+    internal func openStore() throws -> SQLiteStore {
         try SQLiteStore(url: databaseURL.get())
     }
 
     public func status() throws -> StoreStatus {
         try openStore().status()
+    }
+
+    public func todayString() -> String {
+        civilCalendar.today(now: now())
     }
 
     public func list() throws -> [TaskRecord] {
@@ -66,10 +51,25 @@ public actor PlannerService {
 
     public func add(title: String) throws -> TaskRecord {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.rangeOfCharacter(from: .newlines) == nil,
+        guard !trimmed.isEmpty, trimmed.count <= 500,
+              trimmed.rangeOfCharacter(from: .newlines) == nil,
               !trimmed.contains("\0") else {
             throw PlannerError.invalidTitle
         }
-        return try openStore().insert(title: trimmed)
+        let seconds = Int64(now().timeIntervalSince1970)
+        return try openStore().insert(title: trimmed, at: seconds)
+    }
+
+    internal var civilCalendar: CivilCalendar {
+        CivilCalendar(timeZone: timeZone)
+    }
+
+    internal func withStoreTransaction<T>(
+        _ body: (SQLiteStore, CivilCalendar, Int64) throws -> T
+    ) throws -> T {
+        let store = try openStore()
+        let calendar = civilCalendar
+        let nowSeconds = Int64(now().timeIntervalSince1970)
+        return try store.withTransaction { try body(store, calendar, nowSeconds) }
     }
 }
