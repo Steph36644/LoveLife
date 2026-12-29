@@ -1,6 +1,6 @@
 # LoveLife（爱生活）产品需求与验收标准
 
-> 2026-12-27 · 已确认，作为 LoveLife v0.1 需求定稿。实施另行安排
+> 2026-12-27 · 已确认，作为 LoveLife v0.1 需求定稿。2026-12-29 已按本需求完成 v0.1 开发与自动化验收；T1–T6 经 PR #11–#16 合入，T7 以工单 #10 交付桌面保护入口、全链路验收和文档回写。桌面真实 GUI 点击与截图仍待解锁会话人工补验，详见文末。
 
 **首要成果是今晚就能写下本周计划和明天要做的事，排明天时可以直接挑选对应的周任务。** 到了周日晚上，即使明天已经跨周、跨月，也能选对目标。做完一件事只勾一次。
 
@@ -8,7 +8,7 @@ LoveLife 是一款本地优先、供一人使用的中文 macOS 独立桌面应�
 
 体验目标是每天上班前用 **3–5 分钟**整理好今天的安排。可以只写标题，可以漏填几天，也可以随时中断。回来时直接安排眼前的事，无须补齐记录、逐日复制任务或先清空积压。全程可手工完成，外部 Agent 只在受邀时协助。
 
-下文 **R 编号**表示已确定的 v0.1 产品要求，**A 编号**是对应的验收情境，均不代表功能已交付。标有**建议**的内容是作者为便于评估给出的默认做法，可调整，不作为硬性验收条件。
+下文 **R 编号**表示已确定的 v0.1 产品要求，**A 编号**是对应的验收情境；编号与含义保持不变，最终实现与验收状态见文末附录。标有**建议**的内容是作者为便于评估给出的默认做法，可调整，不作为硬性验收条件。
 
 ## 1. 一个周日晚上
 
@@ -25,9 +25,9 @@ LoveLife 是一款本地优先、供一人使用的中文 macOS 独立桌面应�
 
 ## 2. 当前能做什么，为什么这样选
 
-### 仓库现状 · 0.0.1
+### 需求形成时的仓库现状 · 0.0.1（历史记录）
 
-公开 GitHub 仓库 LoveLife 目前提供 macOS 14 及以上的工程骨架。以下按 [试用说明](../../../README.md)、[共享契约](../../architecture.md) 和当前实现核对。
+公开 GitHub 仓库 LoveLife 当时提供 macOS 14 及以上的工程骨架。以下按当时的 [试用说明](../../../README.md)、[共享契约](../../architecture.md) 和实现核对，最终状态以第 9 节为准。
 
 | 入口 | 已有行为 | 仍缺少的能力 |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ LoveLife 是一款本地优先、供一人使用的中文 macOS 独立桌面应�
 
 ## 7. 如何验收 v0.1
 
-以下是将来对产品的检查，使用仓库外的隔离临时库与虚构数据。各情境可独立重置。日期沿用第 1 节的公历示例，今天以情境指定的本地日为准。涉及数据的情境同时核对桌面和 CLI 可读到的结果。
+以下是 v0.1 的产品验收情境，使用仓库外的隔离临时库与虚构数据。各情境可独立重置。日期沿用第 1 节的公历示例，今天以情境指定的本地日为准。涉及数据的情境同时核对桌面和 CLI 可读到的结果；最终自动证据与桌面人工补验边界见第 9 节。
 
 | 编号 | 操作 | 可观察的结果 | 对应要求 |
 | --- | --- | --- | --- |
@@ -159,3 +159,40 @@ LoveLife 是一款本地优先、供一人使用的中文 macOS 独立桌面应�
 - **后续或待定**　习惯跟踪关注持续行为，重复任务关注按规则再次生成待办，两者分开设计。深层子任务、复盘中用 `@` 引用任务、跨设备、手机提醒、自动感知工作来源、从旧工具迁入历史均无首版承诺。外部接口先用 CLI，MCP 有明确需要再评估。
 - **留给实施者**　确定日历与时区细则、范围查询返回形式、同一清单内的排序方式、字段编辑方式与数值精度、批量失败的事务边界、备份介质和恢复入口、命令命名及界面细节。两端需遵守相同的日期和身份规则。界面与存储方案不改变上述验收结果。
 - **文档分工**　本文说明产品行为和验收。技术边界见[模块契约](../../architecture.md)，任务依赖与集成检查见[规划与验收](../../roadmap.md)。按[协作约定](../../../AGENTS.md)每个任务用独立工作树，按需临时分配 Worker，主管维护根规范并负责验收，无需固定四个 Bot。
+
+
+## 9. v0.1 实现与验收落点及偏差说明
+
+本节是最终实现的追踪附录，不改变 R01–R15 与 A01–A15 的正文和编号含义。T1–T6 对应 PR #11–#16 已合入主线，T7 对应工单 #10 的 Draft PR；自动验收以 52 项 Swift 测试和 `Scripts/check.sh` 全部子脚本为准。
+
+| 需求 | 最终实现模块与工单 / PR | 自动验收证据 |
+| --- | --- | --- |
+| R01 | `PlannerService+Scheduling.swift`、`PlannerService+Organization.swift`、`InboxView.swift`；#4/#11、#5/#13、#6/#14、#8/#16 | `PlannerServiceTests`、`SchedulingTests`、`OrganizationTests`、`10-cli-foundation.sh`、`20-organization.sh` |
+| R02 | `PlannerService+Scheduling.swift`、日/周/月桌面视图；#6/#14、#8/#16 | `SchedulingTests`、`30-scheduling.sh`、`sundayNightScenarioEndToEnd` |
+| R03 | `PlannerService+Scheduling.swift`、`TaskDetailView.swift`；#6/#14、#8/#16 | `SchedulingTests`、`30-scheduling.sh`、`rescheduleCompletionAndPeriodIsolationEndToEnd` |
+| R04 | `PlannerService+Organization.swift`、`Store+Collections.swift`、`SidebarView.swift`；#5/#13、#8/#16 | `OrganizationTests`、`20-organization.sh`、`sundayNightScenarioEndToEnd` |
+| R05 | `PlannerService+Scheduling.swift`、`TaskRowView.swift`；#6/#14、#8/#16 | `SchedulingTests`、T7 周日情境与改期组合测试 |
+| R06 | `weekGoalID`、目标双向查询与 `GoalPickerView.swift`；#6/#14、#8/#16 | `SchedulingTests`、`sundayNightScenarioEndToEnd` |
+| R07 | `parentTaskID`、一层约束与 `TaskDetailView.swift`；#6/#14、#8/#16 | `SchedulingTests`、`protectedStoreLifecycleEndToEnd` |
+| R08 | `task_events`、状态/改期/详情写入与历史视图；#6/#14、#8/#16 | `SchedulingTests`、`30-scheduling.sh`、T7 改期组合测试 |
+| R09 | 统一 `isOverdue`、原日保留与范围查询；#6/#14 | `SchedulingTests`、`30-scheduling.sh`、`70-release-consistency.sh` |
+| R10 | 显式 `reschedule`、`movedAway` 与关联保留；#6/#14、#8/#16 | `SchedulingTests`、`rescheduleCompletionAndPeriodIsolationEndToEnd` |
+| R11 | `PlannerService+Periods.swift`、`ReviewEditorView.swift`；#7/#12、#8/#16 | `PeriodTests`、`40-periods.sh`、T7 周期隔离测试 |
+| R12 | `period_numbers`、`NumbersEditorView.swift`；#7/#12、#8/#16 | `PeriodTests`、`40-periods.sh`、T7 周期隔离与保护恢复测试 |
+| R13 | 共享 `PlannerService`、短连接/WAL、全量 CLI；#4/#11 至 #9/#15、#10 | 各 `check.d` 脚本、`70-release-consistency.sh` 六进程并发、T7 三测试跨实例重读 |
+| R14 | `BatchOperations.swift`、`BatchRequest`、`revision`；#9/#15、#10 | `ProtectionTests`、`60-protection.sh`、`70-release-consistency.sh` dry-run→确认与只改选定子集 |
+| R15 | 临时副本预检、`PlannerService+Backup.swift`、`ProtectionMenuView.swift`、字段投影；#4/#11、#9/#15、#10 | `MigrationsV2Tests`、`ProtectionTests`、`protectedStoreLifecycleEndToEnd`、`70-release-consistency.sh` |
+
+### 影响使用与集成的最终实现口径
+
+- `linkedActions(goalID:)` 与 `subtasks(parentID:)` 返回完整 `TaskRecord`，包含备注；对应 CLI `actions`、`subtasks` 不支持 `--fields`。最小外发使用 `day/week/month/range/overdue --fields`，不要转发完整记录。
+- 批量请求只有省略 `mode`/`dryRun` 才使用默认值，显式 `null` 拒绝为 `invalid_batch`。`reschedule.start`、`setGoal.goalID`、`setList.listID` 必须显式出现；`null` 与漏键含义不同。
+- `BatchOperation` 使用编译器合成的 `Encodable`，内存中的可选 `nil` 键在编码时会省略，不能依赖它把“显式 null”经 JSON 往返保留；外部 JSON 请求应直接显式写 `null`，Swift 内存请求可直接传 `applyBatch`。
+- 备份只接受自洽单文件；输入旁存在非空 `-wal` 伴随文件时拒绝恢复。临时副本迁移与结构复核通过后才覆盖正式库，损坏或不兼容输入统一为 `invalid_backup` exit 4。
+- 桌面“本机保护”入口位于 `SidebarView` 底部 `safeAreaInset`，不是原计划所写的 `PlannerView` 容器；恢复成功后先清选中详情与复盘草稿周期，再刷新，避免旧脏草稿覆盖恢复数据。
+- `moveCollection` 对 `newParentID == id` 优先返回 `collection_cycle`。空 ID 列表对不存在的清单作用域重排按集合相等零写入成功；`reorder` 的排序 JSON 输出为 `{"count":N,"ok":true}`。
+- `number-set day ...` 在数值解析前先拒绝日周期，保证返回 `invalid_period`。桌面数字编辑器用 `baselineValues`/`dirtyFields` 保留本地未保存输入；复盘草稿绑定原周期，`clearReview` 写库成功后才清草稿。
+
+### 桌面 GUI 补验状态
+
+T7 实测会话为锁屏且 `CGPreflightScreenCaptureAccess() == false`。已完成桌面编译、`.app` 打包、Core 备份恢复和模拟桌面调用链验证；A01–A15 中需要真实窗口点击、系统文件选择、二次确认弹窗、快捷键、两端重启互读、断网桌面操作与截图的部分仍待解锁会话人工补验。最短复核步骤见 `README.md`，不得以自动测试或示意图替代这些人工结论。

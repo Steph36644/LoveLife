@@ -116,6 +116,7 @@ struct SidebarView: View {
         .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 330)
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
+                ProtectionMenuView()
                 Toggle("显示已归档", isOn: $store.includeArchivedCollections)
                     .font(.callout)
                     .onChange(of: store.includeArchivedCollections) { _, _ in Task { await store.refresh() } }
