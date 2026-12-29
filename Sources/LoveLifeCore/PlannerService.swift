@@ -49,17 +49,6 @@ public actor PlannerService {
         try openStore().list()
     }
 
-    public func add(title: String) throws -> TaskRecord {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 500,
-              trimmed.rangeOfCharacter(from: .newlines) == nil,
-              !trimmed.contains("\0") else {
-            throw PlannerError.invalidTitle
-        }
-        let seconds = Int64(now().timeIntervalSince1970)
-        return try openStore().insert(title: trimmed, at: seconds)
-    }
-
     internal var civilCalendar: CivilCalendar {
         CivilCalendar(timeZone: timeZone)
     }
