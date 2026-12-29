@@ -39,8 +39,7 @@ extension PlannerService {
                             status: "applied", revision: record.revision
                         ))
                     } catch {
-                        try? store.execute("ROLLBACK TO SAVEPOINT sp_\(index)")
-                        try? store.execute("RELEASE SAVEPOINT sp_\(index)")
+                        try rollbackSavepoint("sp_\(index)", store: store)
                         guard let plannerError = error as? PlannerError,
                               plannerError.exitCode == 2 else { throw error }
                         staged.append(try failedItem(
@@ -73,16 +72,21 @@ extension PlannerService {
             let operation = operations[index]
             do {
                 let record = try withStoreTransaction { store, calendar, nowSeconds in
-                    try runOne(operation, store: store, cal: calendar, nowSec: nowSeconds)
+                    do {
+                        return try runOne(operation, store: store, cal: calendar, nowSec: nowSeconds)
+                    } catch let error as PlannerError where error.exitCode == 2 {
+                        let failed = try failedItem(
+                            index: index, operation: operation, error: error, store: store
+                        )
+                        throw BatchAbort(items: [failed])
+                    }
                 }
                 items.append(BatchItemResult(
                     index: index, taskID: operation.taskID,
                     status: "applied", revision: record.revision
                 ))
-            } catch let error as PlannerError where error.exitCode == 2 {
-                items.append(try failedItem(
-                    index: index, operation: operation, error: error, store: openStore()
-                ))
+            } catch let abort as BatchAbort {
+                items.append(contentsOf: abort.items)
             }
         }
         return BatchResult(committed: false, dryRun: false, results: items)
@@ -104,8 +108,7 @@ extension PlannerService {
                             index: index, taskID: operation.taskID, status: "planned"
                         ))
                     } catch {
-                        try? store.execute("ROLLBACK TO SAVEPOINT sp_\(index)")
-                        try? store.execute("RELEASE SAVEPOINT sp_\(index)")
+                        try rollbackSavepoint("sp_\(index)", store: store)
                         guard let plannerError = error as? PlannerError,
                               plannerError.exitCode == 2 else { throw error }
                         staged.append(try failedItem(
@@ -117,6 +120,15 @@ extension PlannerService {
             }
         } catch let abort as BatchAbort {
             return BatchResult(committed: false, dryRun: true, results: abort.items)
+        }
+    }
+
+    private func rollbackSavepoint(_ name: String, store: SQLiteStore) throws {
+        do {
+            try store.execute("ROLLBACK TO SAVEPOINT \(name)")
+            try store.execute("RELEASE SAVEPOINT \(name)")
+        } catch {
+            throw PlannerError.storageUnavailable
         }
     }
 

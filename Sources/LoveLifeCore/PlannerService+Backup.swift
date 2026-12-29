@@ -114,7 +114,13 @@ extension PlannerService {
     }
 
     internal func restoreFromTempCopy(tmpURL: URL) throws {
-        let temporaryStore = try SQLiteStore(url: tmpURL)
+        let temporaryStore: SQLiteStore
+        do {
+            temporaryStore = try SQLiteStore(url: tmpURL)
+            try temporaryStore.validateRestoredBackupSchema()
+        } catch {
+            throw PlannerError.invalidBackup
+        }
         let liveStore = try openStore()
         try temporaryStore.backup(to: liveStore)
     }

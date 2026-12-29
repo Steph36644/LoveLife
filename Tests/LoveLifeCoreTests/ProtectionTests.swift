@@ -236,7 +236,8 @@ final class ProtectionTests {
         #expect(try Data(contentsOf: backupURL) == beforeBytes)
         let remaining = try FileManager.default.contentsOfDirectory(atPath: dataDirectory.path)
         #expect(remaining.contains { $0.contains("restore-tmp") } == false)
-        #expect(child.parentTaskID == goal.id)
+        let restoredChild = try await service.task(id: child.id)
+        #expect(restoredChild.parentTaskID == goal.id)
     }
 
     @Test func v1BackupRestoresToSchemaV2WithoutModifyingBackupFile() async throws {
@@ -279,8 +280,12 @@ final class ProtectionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let dataDirectory = root.appendingPathComponent("data", isDirectory: true)
         let service = Self.makeService(directory: dataDirectory)
-        _ = try await service.add(title: "正式库任务")
+        let task = try await service.add(title: "正式库任务")
+        let list = try await service.createCollection(kind: .list, name: "正式库清单")
+        _ = try await service.setTaskList(taskID: task.id, listID: list.id)
         let beforeList = try await service.list()
+        let beforeHistory = try await service.history(taskID: task.id)
+        let beforeCollections = try await service.listCollections(includeArchived: true)
         let beforeReview = try await service.setReview(
             type: .week, key: "2027-02-01", text: "正式库复盘"
         )
@@ -306,12 +311,42 @@ final class ProtectionTests {
             "PRAGMA foreign_keys = OFF",
             "INSERT INTO tasks(title, created_at, list_id) VALUES ('坏外键', 1, 999999)",
         ])
+        let missingTablesURL = root.appendingPathComponent("bad-v2-missing-tables.sqlite")
+        try Self.executeSQLite(at: missingTablesURL, statements: [
+            "PRAGMA application_id = \(0x4C564C46)",
+            "PRAGMA user_version = 2",
+            "CREATE TABLE unrelated(x)",
+        ])
+        let missingColumnsURL = root.appendingPathComponent("bad-v2-missing-columns.sqlite")
+        try Self.executeSQLite(at: missingColumnsURL, statements: [
+            "PRAGMA application_id = \(0x4C564C46)",
+            "PRAGMA user_version = 2",
+            "CREATE TABLE tasks(id INTEGER PRIMARY KEY)",
+            "INSERT INTO tasks VALUES (42)",
+        ])
+        let malformedV1URL = root.appendingPathComponent("bad-v1-schema.sqlite")
+        try Self.executeSQLite(at: malformedV1URL, statements: [
+            "PRAGMA application_id = \(0x4C564C46)",
+            "PRAGMA user_version = 1",
+            "CREATE TABLE unrelated(x)",
+        ])
+        let failedV1MigrationURL = root.appendingPathComponent("bad-v1-migration.sqlite")
+        try Self.executeSQLite(at: failedV1MigrationURL, statements: [
+            "PRAGMA application_id = \(0x4C564C46)",
+            "PRAGMA user_version = 1",
+            "CREATE TABLE tasks(id INTEGER PRIMARY KEY, title TEXT NOT NULL, created_at INTEGER NOT NULL, notes TEXT)",
+        ])
 
-        for badURL in [textURL, applicationURL, futureURL, foreignURL] {
+        for badURL in [
+            textURL, applicationURL, futureURL, foreignURL,
+            missingTablesURL, missingColumnsURL, malformedV1URL, failedV1MigrationURL,
+        ] {
             await #expect(throws: PlannerError.invalidBackup) {
                 try await service.restoreBackup(fromFile: badURL.path)
             }
             #expect(try await service.list() == beforeList)
+            #expect(try await service.history(taskID: task.id) == beforeHistory)
+            #expect(try await service.listCollections(includeArchived: true) == beforeCollections)
             #expect(try await service.periodRecord(type: .week, key: "2027-02-01") == beforeReview)
             #expect(try await service.periodNumbers(type: .week, key: "2027-02-01") == beforeNumbers)
             let remaining = try FileManager.default.contentsOfDirectory(atPath: dataDirectory.path)
@@ -324,6 +359,39 @@ final class ProtectionTests {
             try await service.restoreBackup(fromFile: "relative.sqlite")
         }
         #expect(try await service.list() == beforeList)
+    }
+
+    @Test func restoreRejectsBackupWithNonemptyWALSidecar() async throws {
+        let root = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceURL = root.appendingPathComponent("source", isDirectory: true)
+            .appendingPathComponent("LoveLife.sqlite")
+        let source = try SQLiteStore(url: sourceURL)
+        _ = try source.insert(title: "已落盘基线任务", at: 0)
+        try source.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        for index in 1...5 {
+            _ = try source.insert(title: "伴随 WAL 任务 \(index)", at: Int64(index))
+        }
+        let sourceWALURL = URL(fileURLWithPath: sourceURL.path + "-wal")
+        let walAttributes = try FileManager.default.attributesOfItem(atPath: sourceWALURL.path)
+        #expect((walAttributes[.size] as? NSNumber)?.int64Value ?? 0 > 0)
+
+        let backupURL = root.appendingPathComponent("external.sqlite")
+        try FileManager.default.copyItem(at: sourceURL, to: backupURL)
+        try FileManager.default.copyItem(
+            at: sourceWALURL, to: URL(fileURLWithPath: backupURL.path + "-wal")
+        )
+
+        let dataDirectory = root.appendingPathComponent("data", isDirectory: true)
+        let service = Self.makeService(directory: dataDirectory)
+        _ = try await service.add(title: "必须保留的正式任务")
+        let before = try await service.list()
+        await #expect(throws: PlannerError.invalidBackup) {
+            try await service.restoreBackup(fromFile: backupURL.path)
+        }
+        #expect(try await service.list() == before)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: dataDirectory.path)
+        #expect(remaining.contains { $0.contains("restore-tmp") } == false)
     }
 
     @Test func backupIncludesWALPagesAndRestoreSucceedsWithExternalReader() async throws {

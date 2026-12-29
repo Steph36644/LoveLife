@@ -82,3 +82,11 @@ test "$(sqlite3 "$bad2" 'PRAGMA user_version;')" = "9999"
 expect_err 4 invalid_backup restore --from "$bad2"
 test "$("$cli" --json review week 2027-02-01 | plutil -extract reviewText raw -o - -)" = "备份时复盘"
 test "$("$cli" --json task "$aid" | plutil -extract scheduledStart raw -o - -)" = "2027-02-03"
+
+before_list=$("$cli" --json list)
+bad3="$scratch/bad-v2-missing-columns.sqlite"
+sqlite3 "$bad3" "PRAGMA application_id = 1280724038; PRAGMA user_version = 2; CREATE TABLE tasks(id INTEGER PRIMARY KEY); INSERT INTO tasks VALUES (42);"
+expect_err 4 invalid_backup restore --from "$bad3"
+test "$("$cli" --json list)" = "$before_list"
+test "$("$cli" --json review week 2027-02-01 | plutil -extract reviewText raw -o - -)" = "备份时复盘"
+test "$("$cli" --json numbers week 2027-02-01)" = '{"periodKey":"2027-02-01","periodType":"week","values":{"资金":0}}'

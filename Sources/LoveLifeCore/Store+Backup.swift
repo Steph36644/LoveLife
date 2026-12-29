@@ -8,8 +8,6 @@ extension SQLiteStore {
         }
         let stepResult = sqlite3_backup_step(backup, -1)
         guard stepResult == SQLITE_DONE else {
-            let failureCode = sqlite3_extended_errcode(dstDB)
-            _ = failureCode
             sqlite3_backup_finish(backup)
             throw PlannerError.storageUnavailable
         }
@@ -36,6 +34,13 @@ extension SQLiteStore {
         at url: URL, expectedSchemaRange: ClosedRange<Int>
     ) throws {
         do {
+            let walPath = url.path + "-wal"
+            if FileManager.default.fileExists(atPath: walPath) {
+                let attributes = try FileManager.default.attributesOfItem(atPath: walPath)
+                guard (attributes[.size] as? NSNumber)?.int64Value == 0 else {
+                    throw PlannerError.storageUnavailable
+                }
+            }
             let handle = try openRawDatabase(
                 at: url, flags: SQLITE_OPEN_READONLY, immutable: true
             )
@@ -59,9 +64,22 @@ extension SQLiteStore {
                     throw PlannerError.storageUnavailable
                 }
             }
+            try validateSchema(version: schemaVersion, on: handle)
         } catch {
             throw PlannerError.invalidBackup
         }
+    }
+
+    internal func validateRestoredBackupSchema() throws {
+        guard try integer("PRAGMA user_version") == Self.migrations.count else {
+            throw PlannerError.storageUnavailable
+        }
+        try Self.withRawStatement("PRAGMA foreign_key_check", on: db) { statement in
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw PlannerError.storageUnavailable
+            }
+        }
+        try Self.validateSchema(version: Self.migrations.count, on: db)
     }
 
     internal static func writeNewBackupFile(from sourceDB: OpaquePointer, toFileURL url: URL) throws {
@@ -72,6 +90,24 @@ extension SQLiteStore {
 
     internal func backup(to destination: SQLiteStore) throws {
         try Self.performOnlineBackup(srcDB: db, dstDB: destination.db)
+    }
+
+    private static func validateSchema(version: Int, on handle: OpaquePointer) throws {
+        if version == 1 {
+            try withRawStatement("SELECT id, title, created_at FROM tasks LIMIT 0", on: handle) { _ in }
+            return
+        }
+        guard version >= 2 else { throw PlannerError.storageUnavailable }
+        let queries = [
+            "SELECT \(taskSelectColumns) FROM tasks LIMIT 0",
+            "SELECT id, task_id, occurred_at, kind, old_start, old_end, new_start, new_end, old_value, new_value FROM task_events LIMIT 0",
+            "SELECT id, kind, parent_id, name, archived, position, created_at FROM collections LIMIT 0",
+            "SELECT period_type, period_key, review_text, updated_at FROM period_records LIMIT 0",
+            "SELECT period_type, period_key, field_name, value, updated_at FROM period_numbers LIMIT 0",
+        ]
+        for query in queries {
+            try withRawStatement(query, on: handle) { _ in }
+        }
     }
 
     private static func rawInteger(_ sql: String, on handle: OpaquePointer) throws -> Int {
