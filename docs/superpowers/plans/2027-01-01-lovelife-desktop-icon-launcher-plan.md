@@ -1,8 +1,8 @@
 # LoveLife 应用图标与桌面一键启动 TDD 实施计划（LL #18）
 
-> **执行方式**：按根 `AGENTS.md`「文档 → 工单 → TDD 实现」路径 B 执行。设计文档经独立审阅通过、主人在 A/B/C 三个图标概念中选定一个、且主人拍板验收第 3 条默认库验证口径后，在原 Worktree、原分支由原 Worker 按本计划逐个勾选 `- [ ]` 步骤执行。
+> **执行方式与最新范围（2027-01-01 按主人事项 #34 决定调整）**：安装脚本、替身工具、回滚与测试安全契约按定稿继续严格执行；图标美术按主人在事项 #34 的决定改由主人在 Figma 自行绘制（原话：「我在 figma 画完发给你吧，你先别动了，设计就别管了，你把其他部分做完先」），**取消程序绘制脚本 `Scripts/render-app-icon.swift`**，统一改由单一资产输入槽 `Assets/Icon/AppIcon-1024.png` 驱动。本阶段实现非美术部分（`.icns` 打包与 `build-app.sh` 集成、`install-app.sh`、TDD 测试与文档），当前入库 PNG 为**临时占位图**（单色 teal 圆角方块，无图案/字母/心形），主人 Figma 画好后覆盖该文件即可。
 >
-> 2027-01-01 修订记录：并入主人补充视觉准则（积极向上、绝对禁用心形/爱心/闹钟/蓝色对勾商标、teal 青绿锚定界面色、TickTick 只借极简几何风格不抄图形）；再按独立文档审阅结论修订——C 浅底与暖金占比如实写明并给出选定 C 时的定稿规则、B 去单侧投影改纯扁平、测试改解码位图指标与 RGBA `--verify` 比对（不再用源码 HEX 字面量或压缩文件哈希硬断言）、`--concept a|b|c` 全部合法、C `ResFileRefNum`/`ResError` 与 `bMount=false`、`is-alias` 区分悬空替身、回滚备份独立与 trap 后缀匹配修复、运行期 stderr 首行前缀统一、进程 TERM→KILL→确认退出后再删库、`open -n --env` 防写默认库、验收第 3 条标明待主人拍板。
+> 历史记录说明：本计划早期版本曾包含程序内概念绘制与像素比例指标，现已按主人在事项 #34 的决定全部移除，统一改为纯资产输入槽（见上方执行方式与设计 §10 调整记录）；安装、C 替身工具、回滚与测试安全架构维持审阅定稿规则不变。
 >
 > 关联工单：Issue #18（`LL #18｜桌面一键启动图标与应用图标设计`）。
 >
@@ -12,21 +12,21 @@
 
 **Goal:** 在不改 `Package.swift`、不改任何 `Sources/**/*.swift`、不改 `Scripts/check.sh` 的前提下，为 LoveLife 桌面 App 生成并打包多尺寸原创品牌图标（`.icns` + `CFBundleIconFile`），提供可幂等执行、无 `sudo`、无 AppleScript 权限弹窗的 `Scripts/install-app.sh`（默认装到 `/Applications/LoveLife.app` 并在桌面生成经典 Finder 替身 `爱生活`），使入口启动使用默认日常库 `~/Library/Application Support/LoveLife/LoveLife.sqlite` 的正式桌面 App，并更新 README 与相关文档。已实测的启动证据为 `open`（LaunchServices）拉起目标 App；Finder 物理鼠标双击列入解锁会话人工验收，不提前冒充已实测。
 
-**Architecture:** 保持 `LoveLifeDesktop`（SwiftUI）与 `lovelife`（CLI）各自链接 `LoveLifeCore.PlannerService` 的现有架构不变。图标由 `Scripts/render-app-icon.swift`（系统 AppKit/CoreGraphics 纯几何绘制 + PNG 解码自检）生成 1024×1024 主源 PNG 入库；`build-app.sh` 清理旧包后用系统 `sips` + `iconutil` 产出 `AppIcon.icns` 放进 `Contents/Resources/` 并写 `CFBundleIconFile` 后才做 ad-hoc `codesign`。安装脚本用 `ditto` 同卷 staging 后移动替换并带失败回滚与重签验证；桌面入口用内嵌 C 源码（CoreServices 经典 `alis` 替身文件 API）生成真 Finder 替身，不经 AppleScript，不注入环境变量。
+**Architecture:** 保持 `LoveLifeDesktop`（SwiftUI）与 `lovelife`（CLI）各自链接 `LoveLifeCore.PlannerService` 的现有架构不变。图标资产来自单一入库文件 `Assets/Icon/AppIcon-1024.png`（当前为临时占位图，后续主人 Figma 同名覆盖），不在程序内绘制概念；`build-app.sh` 清理旧包后用系统 `sips` + `iconutil` 产出 `AppIcon.icns` 放进 `Contents/Resources/` 并写 `CFBundleIconFile` 后才做 ad-hoc `codesign`。安装脚本用 `ditto` 同卷 staging 后移动替换并带失败回滚与重签验证；桌面入口用内嵌 C 源码（CoreServices 经典 `alis` 替身文件 API）生成真 Finder 替身，不经 AppleScript，不注入环境变量。
 
-**Tech Stack:** macOS 14+ 兼容（本机实测系统 27.3、Swift 6.1）、`swiftc` 编译 Swift 脚本、POSIX shell（`#!/bin/sh`、`set -eu`，不用非 POSIX `local`）、`sips`、`iconutil`、`plutil`、`codesign`、`ditto`、`clang`（CoreServices + Foundation 框架，带 `-Wno-deprecated-declarations`）、`open`（隔离启动强制 `-n --env`）、`ps`/`awk`、`sqlite3`、`tr`。零第三方依赖。
+**Tech Stack:** macOS 14+ 兼容、`sips`、`iconutil`（`#!/bin/sh`、`set -eu`，不用非 POSIX `local`）、`sips`、`iconutil`、`plutil`、`codesign`、`ditto`、`clang`（CoreServices + Foundation 框架，带 `-Wno-deprecated-declarations`）、`open`（隔离启动强制 `-n --env`）、`ps`/`awk`、`sqlite3`、`tr`。零第三方依赖。
 
 **前置条件（Task 0 开工确认）**
-- [ ] 确认本设计文档与实施计划已经协调者组织审阅通过并定稿；主人已选定图标概念（记录为 `A` / `B` / `C` 之一，对应 `a` / `b` / `c`），选定编号已由协调者回填到 Issue #18；主人已拍板验收第 3 条口径（选项 1 隔离库替代或选项 2 主人亲手真实任务，见设计 §6.4）。
+- [ ] 确认非美术范围调整已写入两份文档并单独本地提交（取消绘制脚本、白名单 9 文件、占位图输入槽）；文档中原先主人选定图标概念的前置条件已被事项 #34 取代（最终美术由主人 Figma 后补）。
 - [ ] 核对当前分支与基线：`git status --short --branch` 干净，`git rev-parse --show-toplevel` 为 #18 专属 Worktree，分支为 `Steph36644/ll-18-icon-launcher` 或协调者指定的原任务分支。
 - [ ] 确认 Xcode 或 Command Line Tools 可用（`xcode-select -p`、`clang --version` 可运行），屏幕录制/辅助功能仅在需要人工截图的阶段使用。
 
 ## Global Constraints（所有 Task 与 Step 隐式遵守）
 
-1. **文件白名单硬约束**（与 Issue #18 回填一致，供 Siri 核对 PR diff）——只允许触碰以下 10 个文件：
+1. **文件白名单硬约束**（与 Issue #18 回填一致，供 Siri 核对 PR diff）——只允许触碰以下 9 个文件（取消 `Scripts/render-app-icon.swift`，详见设计 §10）：
    - 修改：`Scripts/build-app.sh`、`README.md`、`docs/architecture.md`、`docs/roadmap.md`
    - 修改（回写执行状态/勾选）：`docs/superpowers/specs/2027-01-01-lovelife-desktop-icon-launcher-design.md`、`docs/superpowers/plans/2027-01-01-lovelife-desktop-icon-launcher-plan.md`
-   - 新增：`Scripts/install-app.sh`（`chmod +x`，Git `100755`）、`Scripts/render-app-icon.swift`、`Assets/Icon/AppIcon-1024.png`、`Scripts/check.d/80-desktop-icon-launcher.sh`（`chmod +x`，Git `100755`；测试与 `check.sh` 统一用 `sh` 调用）
+   - 新增：`Scripts/install-app.sh`（`chmod +x`，Git `100755`）、`Assets/Icon/AppIcon-1024.png`（当前临时占位主源图）、`Scripts/check.d/80-desktop-icon-launcher.sh`（`chmod +x`，Git `100755`；测试与 `check.sh` 统一用 `sh` 调用）
    - **严禁改动**：`Package.swift`、任何 `Sources/**/*.swift`、任何 `Tests/**`、`Scripts/check.sh`、`.gitignore`、其他 `Scripts/check.d/*.sh`、三份 `2026-12-27` v0.1 源文档；**严禁勾选或改动** `README.md` / `docs/roadmap.md` 中 v0.1 已有的 2 个 GUI 补验条目原有状态。
 2. **安装脚本参数与路径契约一致**（与设计 §5.2 完全一致）：
    - `Scripts/install-app.sh`：`#!/bin/sh`、`set -eu`，只接受 `--dest-dir <目录>`（默认 `/Applications`）、`--desktop-dir <目录>`（默认 `$HOME/Desktop`）、`--help` / `-h`；不支持 `--flag=value`、不支持未知 flag 或裸位置参数。
@@ -47,25 +47,20 @@
    - 任何用 `open` 隔离库启动 App 的地方一律写 **`open -n --env LOVELIFE_DATA_DIR=<隔离目录> <替身路径>`**（`-n` 防止复用默认库实例导致 `--env` 被忽略，设计 §2.4 已实测风险）。测试脚本内**所有调用 `install-app.sh` 都显式传 `--dest-dir` 和 `--desktop-dir`**（包括测试 3 的负例、测试 5 的异常父目录用例，保证即使脚本参数预检有 bug 也绝不落向默认目录）。
    - 测试间**不依赖非 POSIX `local`**（变量加测试编号前缀或直接顺序使用并显式赋值）；测试 5、6 自给自足，不假定其他测试留下的全局变量或预先编译好的工具。替身解析验证用 `resolve`（不依赖 Spotlight `mdls` 索引延迟）。
 6. **进程清理规则**：只针对 `ps -axo pid=,comm=` 中 `comm` 精确等于本测试沙箱安装副本二进制物理路径（统一 `/var` 与 `/private/var` 前缀后比较）的进程 PID：先 `TERM` → 有界等待最多 8 秒 → 仍存活发 `kill -KILL` → 再等待最多 5 秒 → **确认进程已退出后**才 `rm -rf "$scratch"`。严禁 `pkill`/`killall`，不用 `lsof` 查库文件找常驻进程（`PlannerService` 短连接）。测试启动桌面 App 会短暂激活窗口并可能抢焦点，属预期行为。
-7. **视觉设计红线（主人准则，设计 §3.0）**：
-   - 图形禁止心形/爱心变体、桃花心形、俗套闹钟、蓝色大对勾或 TickTick 商标造型；气质积极向上、按语义分组主视觉 ≤ 3 组、干净克制无文字。
-   - 配色以固定 teal 锚点色阶（`#157A78`、`#1FA3A0`、`#2BB5AC`）为主色，配暖米白/白与少量暖金（A/B 暖金 <3% 实测约 1%）；若主人选 C，按其知情取舍与定稿规则执行（§3.4 加深描边 `#9FD5CE` 或提高坡地占比并复核纯白背景）。
-   - 测试**不要求源码写死特定 HEX 字面量**、不做全文件 `grep -qi heart`；视觉与同源检查以**解码后位图指标**（`--stats`）与**RGBA 像素一致比对**（`--verify`）为准。
+7. **图标资产输入与临时占位约束（设计 §3、§10）**：
+   - 唯一图标输入为 `Assets/Icon/AppIcon-1024.png`（1024×1024、带 alpha 的普通 PNG）。当前由实现者生成单色 teal 圆角方块**临时占位图**（无图案、无字母、无心形），**不做任何概念美术设计，绝不创建 `Scripts/render-app-icon.swift`**。
+   - `test_master_icon_source` 只断言源 PNG 尺寸/alpha/普通文件及 iconset 10 尺寸、`.icns` 格式与往返（不测概念专属像素比例、不测 `--concept`/`--stats`/`--verify`）。
+   - README、PR 与路线图必须如实注明当前主源图为临时占位图、待主人 Figma 同名 PNG 覆盖后重打包换图。
+
 8. **Git 与汇报纪律**：截图、临时 SQLite、构建中间物均放系统临时目录或 `.build/`，绝不提交进 Git；仓库文档正文不写本机临时或用户目录绝对路径。Draft PR 标题 `LL #18｜桌面一键启动图标与应用图标设计`，正文单独一行 `Closes #18`。Worker 完成 Draft PR 后立即停止：不合并、不关单、不清理 Worktree。
 
 ## 契约速查（实现与测试共同对照）
 
-### A. `Scripts/render-app-icon.swift` CLI 契约（设计 §4.1）
+### A. 图标资产输入槽契约（设计 §3、§4.1、§4.2）
 
-- 用 `swiftc -O Scripts/render-app-icon.swift -o <目标路径>` 编译（测试编译到沙箱 `$scratch/icon-tool/render-app-icon`）。
-- **绘制源约束**：保留全部 **3 个**干净无心形的绘制函数（A 青芽向上、B 舒展日页、C 晨光跃升）与公共几何/色彩助手，`defaultConcept` 常量设为主人选定的小写 `"a"` / `"b"` / `"c"`。几何与色值按设计 §3.2/§3.3/§3.4 实现（B 左右页均**无投影纯扁平**；A 16px 描述不追求叶片分明）。**只提取本阶段临时原型脚本 `render_v2.swift` 中的纯绘制函数与几何/色彩助手函数**，**严禁拷入原型文件末尾顶层预览输出段**（含硬编码输出目录绝对路径、`FileManager.default.removeItem` 删除目录、`writeOverview()` / `write512vs32()` 顶层调用），脚本顶层入口只能根据 `CommandLine.arguments` 分发 CLI 子命令。不定义函数名含 `heart` 的函数。
-- 子命令（所有参数校验在任何 `createDirectory` 或文件写入之前完成）：
-  - `render-app-icon <output.png>`：按 `defaultConcept` 输出 1024×1024 sRGB RGBA PNG，exit `0`。
-  - `render-app-icon --concept <a|b|c> <output.png>`：`a`、`b`、`c` 永远合法，输出对应概念 1024×1024 PNG 并 exit `0`；`--concept` 值不在 `a/b/c` 内、缺参数或多余参数时 stderr 非空、exit `2`、stdout 为空，且**不创建输出文件也不创建输出父目录**。
-  - `render-app-icon --verify <pngA> <pngB>`：**先分别解码读取两张源 `CGImage` 的原生 `width` 与 `height`（像素尺寸），任一宽度或高度不同立即 stderr 报错并 exit `1`，绝不把不同尺寸拉伸/缩放成同一画布**；只有原生宽高完全一致时，才各自按该原生尺寸解码为 sRGB 32 位 RGBA 位图（`CGColorSpace(name: .sRGB)`、`premultipliedLast`、`bytesPerRow = width * 4`）并逐字节比较像素；全部字节一致则 stdout 空、exit `0`，否则 stderr 说明并 exit `1`（解码失败 exit `1`）。
-  - `render-app-icon --stats <png>`：按同一解码规则输出下列键到 stdout，每行 `key=value`：
-    `width`、`height`（整数）；`corner_alpha_max`（四角 `(0,0)`、`(w-1,0)`、`(0,h-1)`、`(w-1,h-1)` alpha 最大值整数）；`opaque_ratio`（`alpha > 128` 像素 ÷ 全画布总像素）；`squircle_fill_ratio`（`x,y ∈ [100, w-100)` 外接正方形内 `alpha > 128` 像素 ÷ 该区域总像素）；`teal_ratio`（`alpha > 128` 像素中 H∈`[160,190]` 且 S≥`0.20` 且 `g > r` 且 `b > r` 的占比，HSV 按 `r,g,b ∈ [0,1]` 计算）；`gold_ratio`（`alpha > 128` 中 H∈`[28,52]`、S>`0.45`、`r > b` 占比）；`pure_blue_ratio`（`alpha > 128` 中 `b > g + 0.18 && b > r + 0.35 && r < 0.30` 占比；分母为 0 时 ratio 输出 `0`）。`--verify` 与 `--stats` 若参数个数不对 exit `2`、stderr 报错且不写文件。
-- 默认生成与 `--concept` 共用同一 `writePNG` 写出函数。`Assets/Icon/AppIcon-1024.png` 由脚本默认入口（或选定概念等价输出）生成并保证 `--verify` 像素一致；若主人选 C 且应用了加深描边/坡地调整，须先把调整同步进脚本的 C 函数再生成主源图（确保脚本与主源图 `--verify` 一致）。
+- 唯一输入文件：`Assets/Icon/AppIcon-1024.png`（1024×1024、`sips` 检测 `hasAlpha: yes`、普通文件），当前为单色 teal 圆角临时占位图，后续由主人 Figma 同名覆盖。
+- 不创建任何绘制脚本，不执行 `swiftc` 绘制工具编译；`build-app.sh` 直接从该 PNG 用 `sips` 生成 10 个标准尺寸 PNG 到 `.build/icon-build/AppIcon.iconset/`，再用 `iconutil -c icns` 生成 `AppIcon.icns`（10 个文件名与像素尺寸严格按设计 §4.2 表）。
+- `Scripts/install-app.sh` 内嵌 C 替身工具编译仍需 `clang`（用契约速查 B 的 `run_or_fail` 与 `mktemp` 包装）。
 
 ### B. `Scripts/install-app.sh` 内嵌 C 工具契约（设计 §5.4）
 
@@ -256,36 +251,25 @@ expect_arg_error() {
 4. **测试或人工隔离库 `open` 漏 `-n` 复用默认库实例导致虚构数据写进日常库**：自动测试与 README/人工步骤统一 `open -n --env LOVELIFE_DATA_DIR=...`；测试 6 断言 `$iso_data` 库从无到有；人工流程要求 A 核对后先 `⌘Q` 并确认进程退出再做 B、B 先确认隔离库存在再录入。
 5. **桌面同名普通文件/悬空替身处理颠倒或目录冲突留下半成品**：钉死测试 5（`is-alias` 放行悬空旧替身、拒绝普通文件且 `$dest/LoveLife.app` 不生成）。
 6. **测试启动的 GUI 进程 TERM 后未退出就成孤儿或误杀主人实例**：钉死测试基础设施 `app_pids_for_bin`（精确 `comm` 路径）+ `terminate_test_app`（TERM 8s → KILL → 确认退出）与 `force_cleanup` trap。
-7. **主源图与生成脚本不同步，或误带心形函数/大面积纯蓝/超额暖金**：钉死 `test_master_icon_source` 的 `--verify` 解码 RGBA 像素一致、`--stats` 位图指标阈值、A/B `--concept` 暖金 `<3%` 与函数名 `heart` 检查（不依赖源码 HEX 字面量与压缩 PNG 哈希）。
+7. **占位主源图尺寸/alpha 不合格或打包 iconset/icns 尺寸与格式不对**：钉死 `test_master_icon_source` 的 1024×1024、`hasAlpha=yes`、10 尺寸标准文件与 `.icns` 往返断言；README/PR 占位说明断言防止把占位图冒称最终图。
 8. **非 admin 默认 `/Applications` 不可写或参数含 CR/LF 绕过校验**：钉死测试 3 的 LF/CR/TAB 用例与测试 4 自动创建嵌套目录、错误 stderr 前缀断言。
 
 ---
 
-## Task 1（Cycle 1）：图标绘制脚本、自检模式与 1024 主源 PNG（R18-01，AC18-01）
+## Task 1（Cycle 1）：资产输入槽临时占位主源 PNG 与 `.iconset`/`.icns` 契约（R18-01，AC18-01）
 
-- [ ] **Step 1.1（红：先写失败测试）** 新建 `Scripts/check.d/80-desktop-icon-launcher.sh`（`chmod +x`），按契约速查 C 写好头部、`cli` 绝对化与可执行检查（单独跑本测试脚本前先在 Worktree 执行 `swift build`）、`scratch`/`trap` 与各助手，只实现并调用 `test_master_icon_source`（其余 6 个函数暂不添加）。
-  `test_master_icon_source` 精确断言（浮点比较统一用 `awk -v v="$val" 'BEGIN { exit !(v >= 0.35) }'` 形式，整数用 `test`）：
-  1. `src="Assets/Icon/AppIcon-1024.png"`；`test -f Scripts/render-app-icon.swift || fail "missing render-app-icon.swift"`；`test -f "$src" || fail "missing master icon source"`。
-  2. `sips` 断言主源图 `pixelWidth=1024`、`pixelHeight=1024`、`format=png`；`bytes="$(stat -f %z "$src")"` 且 `[ "$bytes" -gt 20000 ]`（排除纯色/空白占位；当前三张候选主图约 390–510 KB）。
-  3. 源码函数名门禁（仅此一项源码文本检查，**不 grep 注释中的普通单词、不 grep 任何 HEX 字面量**）：`if grep -Eiq 'func [a-z0-9_]*heart' Scripts/render-app-icon.swift; then fail "heart-shaped drawing function found"; fi`。
-  4. 自编译工具（不依赖 `.build/tools` 预先存在）：`mkdir -p "$scratch/icon-tool"`，`swiftc -O Scripts/render-app-icon.swift -o "$scratch/icon-tool/render-app-icon"`（非零退出即测试失败），`tool="$scratch/icon-tool/render-app-icon"`。
-  5. 主源图与默认重生成 RGBA 像素一致：`"$tool" "$scratch/regen-default.png"`（exit 0），再 `"$tool" --verify "$src" "$scratch/regen-default.png"`（exit 0、stdout 为空；**不做压缩 PNG 文件字节哈希比对**）。
-  6. `--stats` 主源图指标（定义助手 `stat_val() { awk -F= -v k="$2" '$1 == k { print $2 }' "$1"; }` 读取 `key=value` 文件）：
-     运行 `"$tool" --stats "$src" > "$scratch/stats.txt"`，断言：
-     - `width` = `1024`、`height` = `1024`、`corner_alpha_max` = `0`（四角透明外缘）；
-     - `squircle_fill_ratio` ∈ `[0.92, 0.98]` 且 `opaque_ratio` ∈ `[0.58, 0.65]`（实测 squircle 外接框填充率约 `0.95`、全画布非透明占比约 `0.615`）；
-     - `teal_ratio` ≥ `0.35`（实测 A 约 `0.80`、B 约 `0.78`、C 约 `0.46`）；
-     - `pure_blue_ratio` < `0.05`；
-     - `gold_ratio` < `0.16`（覆盖 A/B/C 中任一主人选定主图；A/B 约 0.01，C 约 0.13）。
-  7. `--concept a` 与 `--concept b` 各自生成到沙箱临时文件并用 `--stats` 断言两者 `gold_ratio` < `0.03` 且 `teal_ratio` ≥ `0.70`；`--concept c` 也生成一次并用 `sips` 断言为 1024×1024 PNG（验证 `a|b|c` 三值永远合法）。
-  8. 参数负例：`actual=0; "$tool" --concept d "$scratch/no-such-parent/bad-concept.png" >"$scratch/rico" 2>"$scratch/rie" || actual=$?`，断言 `[ "$actual" -eq 2 ]`、`[ ! -s "$scratch/rico" ]`、`[ -s "$scratch/rie" ]`、`[ ! -e "$scratch/no-such-parent" ]`（输出文件与父目录都未创建）；`--concept` 后无值或缺输出路径（`"$tool" --concept` 无后续 token）同样 exit `2`、stderr 非空。
+- [ ] **Step 1.1（红：先写失败测试）** 新建 `Scripts/check.d/80-desktop-icon-launcher.sh`（`chmod +x`，统一 `sh` 调用），按契约速查 C 写好头部、`cli` 绝对化与可执行检查、`scratch`/`trap` 与各助手（所有 `install-app.sh` 调用均显式双沙箱目录并带 `HOME="$scratch/fake-home"` 兜底），只实现并调用 `test_master_icon_source`（其余 6 个函数暂不添加）。
+  `test_master_icon_source` 精确断言（纯资产与格式契约，不画概念、不测像素配色比例）：
+  1. `src="Assets/Icon/AppIcon-1024.png"`：`[ -f "$src" ] || fail "missing icon asset source"`，`[ ! -L "$src" ] || fail "asset source must be a regular file"`。
+  2. 尺寸与 alpha：`[ "$(sips -g pixelWidth "$src" | awk '/pixelWidth:/ {print $2}')" = "1024" ]`、`[ "$(sips -g pixelHeight "$src" | awk '/pixelHeight:/ {print $2}')" = "1024" ]`、`[ "$(sips -g hasAlpha "$src" | awk '/hasAlpha:/ {print $2}')" = "yes" ]`。
+  3. 由它直接生成测试 iconset 与 icns 验证可打包性：在 `$scratch/iconset-check/AppIcon.iconset` 中用 `sips -s format png -z <H> <W>` 生成标准 10 尺寸文件（`icon_16x16.png` 16×16、`icon_16x16@2x.png` 32×32、`icon_32x32.png` 32×32、`icon_32x32@2x.png` 64×64、`icon_128x128.png` 128×128、`icon_128x128@2x.png` 256×256、`icon_256x256.png` 256×256、`icon_256x256@2x.png` 512×512、`icon_512x512.png` 512×512、`icon_512x512@2x.png` 1024×1024）；断言 iconset 目录文件数恰为 10（`[ "$(ls "$is_dir" | wc -l | tr -d ' ')" = "10" ]`）且 10 个文件名逐一 `test -s`。
+  4. `iconutil -c icns "$is_dir" -o "$scratch/AppIcon-test.icns"` 产出非空文件（`test -s`），头 4 字节为 `icns`（`dd bs=4 count=1`）且 `sips -g format` 输出 `icns`。
+  5. 反解验证：`iconutil -c iconset "$scratch/AppIcon-test.icns" -o "$scratch/roundtrip.iconset"` exit 0，目录文件数恰为 10 且 10 个标准文件名均非空。
 - [ ] **Step 1.2（确认红）** 先执行 `swift build`，再运行 `sh Scripts/check.d/80-desktop-icon-launcher.sh "$(swift build --show-bin-path)/lovelife"`。
-  预期：非零退出，stderr 含 `FAIL(test_master_icon_source): missing render-app-icon.swift`（或缺主图失败）。
-- [ ] **Step 1.3（绿：最小实现）** 新增 `Scripts/render-app-icon.swift`：保留 3 个干净绘制函数与 `defaultConcept`（设为主人选定的小写 `a`/`b`/`c`），实现契约速查 A 的生成、`--verify`、`--stats`（共用 RGBA 解码助手）与严格参数先行校验（任何写文件/建目录前完成）。用脚本默认入口生成主源图：
-  `mkdir -p .build/tools && swiftc -O Scripts/render-app-icon.swift -o .build/tools/render-app-icon && .build/tools/render-app-icon Assets/Icon/AppIcon-1024.png`
-  生成主源图后另用 `--verify` 比对默认临时生成文件确认像素一致（不用 shell 进程替换），并用图片查看工具肉眼确认主源图与设计 §3.1 所列 5 张概念预览（`concept-a.png`、`concept-b.png`、`concept-c.png`、`concepts-overview.png`、`concepts-512-and-32.png`）中的选定方案一致。
-- [ ] **Step 1.4（确认绿）** 重跑 Step 1.2 命令，预期 exit 0。关于断言敏感性的如实说明：`fail` 遇首个失败即 `exit 1`，同一次运行后续断言不会执行，因此不要求「一次运行让全部断言都红」；Worker 在实现过程中分别用「缺主源图（仅看第 1 条失败）」「有脚本但脚本 `--concept d` 未拒绝（单独验证第 8 条会失败）」「主源图与默认概念不符（单独验证 `--verify` 会失败）」等**分项条件**确认关键断言各自可证伪并记录，随后恢复正确实现确认全绿（这些分项验证都在工作区正常文件就位前或临时沙箱副本上完成，不留修改后的代码）。单独 commit（不 push）。
-- [ ] **Step 1.5（重构）** 整理 `render-app-icon.swift`：确认无硬编码个人路径、无顶层 `removeItem` 目录删除代码、无第三方 import；色值与设计 §3 选定表一致；重跑子脚本绿。
+  预期：非零退出，stderr 含 `FAIL(test_master_icon_source): missing icon asset source`。
+- [ ] **Step 1.3（绿：生成单色临时占位主源 PNG）** 用一次性临时脚本（放在系统临时目录或命令行内执行，不入库、不留仓库脚本）绘制一张单色 teal `#1FA3A0` 圆角方块/超椭圆（inset 100、824×824 主体）PNG 到 `Assets/Icon/AppIcon-1024.png`（1024×1024、RGBA 带 alpha、**无图案、无字母、无心形、无渐变复杂装饰**）。不在仓库创建 `Scripts/render-app-icon.swift`。生成后用 `sips` 核对 1024×1024 且 `hasAlpha=yes` 并肉眼查看确认是简单圆角占位块。
+- [ ] **Step 1.4（确认绿）** 重跑 Step 1.2 命令，预期 exit 0（资产与 iconset/icns 格式契约全通过）。本地 commit（不 push，可在文档/测试节点分步或最终一起普通 commit，保留历史不 rebase）。
+- [ ] **Step 1.5（重构/核对）** 确认 `git status --short` 中没有临时绘制脚本或 `.icns`/`.iconset` 文件进入工作区跟踪，只有白名单内 `Assets/Icon/AppIcon-1024.png` 与 `Scripts/check.d/80-desktop-icon-launcher.sh` 新增。
 
 ## Task 2（Cycle 2）：`build-app.sh` 集成 `.icns` 与 `CFBundleIconFile`（R18-01、R18-02，AC18-01/02）
 
@@ -463,12 +447,12 @@ expect_arg_error() {
   2. `grep -q -- '--dest-dir' README.md` 与 `grep -q -- '--desktop-dir' README.md`。
   3. `grep -q '/Applications/LoveLife.app' README.md`。
   4. `grep -q 'LOVELIFE_DATA_DIR' README.md`。
-  5. `grep -q 'AppIcon' README.md || fail "README icon info missing"`（图标资源名固定含 `AppIcon`，README 图标说明会写到 `AppIcon`）。
+  5. `grep -q 'AppIcon' README.md || fail "README icon info missing"`；`grep -q '占位' README.md || fail "README must note temporary placeholder icon"`（明确标注当前 `AppIcon-1024.png` 为临时占位图，待主人 Figma 素材替换）。
   6. `grep -q '桌面人工复核入口' README.md`（保留原小节）。
 - [ ] **Step 7.2（确认红）** 运行测试脚本，预期最后第 7 个因 README 未提 `Scripts/install-app.sh` 而失败。
 - [ ] **Step 7.3（绿：更新文档）**
   - `README.md`：在「在临时目录试用」后新增小节（例如 `## 日常安装与桌面启动（应用图标）`），写清：
-    - `Scripts/install-app.sh` 构建 `.app`、嵌入 `AppIcon` 品牌图标（源图 `Assets/Icon/AppIcon-1024.png`）并本机 ad-hoc 签名；默认安装到 `/Applications/LoveLife.app` 并在桌面 `~/Desktop/爱生活` 生成经典 Finder 替身；默认入口使用默认日常库 `~/Library/Application Support/LoveLife/LoveLife.sqlite`，不注入 `LOVELIFE_DATA_DIR`；隔离调试仍保留上文 `LOVELIFE_DATA_DIR` 用法。
+    - `Scripts/install-app.sh` 构建 `.app`、嵌入 `AppIcon` 品牌图标（源图 `Assets/Icon/AppIcon-1024.png`）并本机 ad-hoc 签名（README 明确写明当前 `Assets/Icon/AppIcon-1024.png` 为**临时占位图**、主人 Figma 导出同名规格 PNG 覆盖后重新运行构建/安装脚本即换图）；默认安装到 `/Applications/LoveLife.app` 并在桌面 `~/Desktop/爱生活` 生成经典 Finder 替身；默认入口使用默认日常库 `~/Library/Application Support/LoveLife/LoveLife.sqlite`，不注入 `LOVELIFE_DATA_DIR`；隔离调试仍保留上文 `LOVELIFE_DATA_DIR` 用法。
     - 非 admin 用户 `/Applications` 不可写时不要用 `sudo`，改用 `Scripts/install-app.sh --dest-dir "$HOME/Applications" --desktop-dir "$HOME/Desktop"`；幂等与冲突保护说明（普通同名文件/目录/链接拒绝覆盖，旧替身含悬空可更新，不动桌面其他文件）。Dock 固定提示与图标缓存刷新（`lsregister`/`touch`）一句话。
     - 增加「自动安装/启动验收测试」说明：`Scripts/check.sh` 自动包含 `Scripts/check.d/80-desktop-icon-launcher.sh`；若要单独运行该子脚本，先执行 `swift build`（或 `swift build --product lovelife`）确保 `lovelife` 已构建，再运行 `sh Scripts/check.d/80-desktop-icon-launcher.sh "$(swift build --show-bin-path)/lovelife"`；该测试只在 `mktemp` 沙箱目录安装，隔离启动带 `open -n --env`，运行中会短暂激活测试桌面窗口并可能抢焦点、结束时自动关闭，不读写默认日常库或真实桌面。文档不写本机绝对临时路径。
     - **保留**「桌面人工复核入口」整节原文与 v0.1 未补验口径不变。
@@ -483,7 +467,7 @@ expect_arg_error() {
   - 用 `open -n --env LOVELIFE_DATA_DIR="$iso_root/data" "$iso_root/desk/爱生活"` 启动隔离实例，确认 `$iso_root/data/LoveLife.sqlite` 出现且 `PRAGMA user_version` = 2，然后按 Task 6 的「精确 `comm` 路径 TERM → KILL → 确认退出」方式关闭该实例并确认退出后才 `rm -rf "$iso_root"`。
 - [ ] **Step 7.6（文档回写与提交前检查）**
   - 勾选本计划已完成步骤 `- [x]`（Task 8 未完成的人工项保持 `- [ ]` 并注明实际进度），记录实测结果与任何合理偏差。
-  - 执行 `git status --short`、`git diff --check`、`git diff --cached --check`；核对改动严格在 10 个白名单文件内，无 SQLite/icns/截图/构建产物或本机绝对路径入仓库文档；本地 commit（不 push）。
+  - 执行 `git status --short`、`git diff --check`、`git diff --cached --check`；核对改动严格在 9 个白名单文件内，无 SQLite/icns/截图/构建产物或本机绝对路径入仓库文档；本地 commit（不 push）。
 
 ## Task 8：真实桌面人工验收（需主人确认）、截图清单与 Draft PR 停止点
 
@@ -516,24 +500,23 @@ expect_arg_error() {
 
 前置：屏幕未锁定、当前终端/宿主具屏幕录制权限。每张拍完用 ReadMediaFile 肉眼确认非全黑、构图清晰、无主人真实私人文件名或任务标题入镜。截图内任务数据一律用隔离库 `$SHOT_DATA_DIR` 里的**虚构数据**。
 
-需拍 5 张（文件名固定）：
+沙箱 UAT 截图 3 张（文件名固定，全部存仓库外截图目录 `$SHOT_DIR` 并在 PR 正文列出绝对路径供协调者上传附件；Markdown 文档内只写变量不写本机绝对路径）：
 
-- [ ] `01-desktop-icon.png`：桌面入口图标特写——若主人已授权真实桌面安装，拍真实桌面 `爱生活` 替身（避免其他私人桌面文件名入镜）；若未授权，拍 `open` 访达展示沙箱 `--desktop-dir` 文件夹中的 `爱生活` 替身特写，并在 PR 图注如实写明「沙箱桌面目录中的替身」。
-- [ ] `02-finder-app-icon.png`：访达中安装目录（沙箱 `--dest-dir` 或经授权的 `/Applications`）的 `LoveLife.app` 图标特写，显示品牌图标而非默认空白图标，图注写明目录性质。
-- [ ] `03-dock-icon.png`：隔离库实例运行时 Dock 上的品牌图标特写（名称「爱生活」，截图不含真实数据）。
-- [ ] `04-launch-window.png`：经桌面入口启动后的「爱生活」主窗口截图（内容为隔离库虚构数据），证明启动后窗口正常且无终端窗口伴随；若经物理双击拍摄则在图注标「物理双击」，若经 `open -n --env` 启动则图注如实写「`open -n --env` 经替身启动」，不把后者写成前者。
-- [ ] `05-relaunch-isolated.png`：隔离库实例退出重开后虚构任务仍在的窗口截图（对应 B 步骤第 5 步命令启动的窗口，数据为虚构任务），并附 `status` 只含 `schemaVersion`/`taskCount` 的文本核对记录。
+- [ ] `01-finder-icon-and-alias.png`：用 `open` 在访达打开只含沙箱安装 `LoveLife.app` 与 `爱生活` 替身的干净沙箱目录（可用同一个沙箱目录作为 `--dest-dir` 与 `--desktop-dir` 让两项同框），显示自定义临时占位图标已在 `.app` 与 Finder 替身上生效（若 Finder 未即时刷新缓存，用 `touch` 或 `lsregister` 刷新并如实记录）。拍完关闭该沙箱 Finder 测试窗口。
+- [ ] `02-dock-or-app-icon.png`：隔离库启动沙箱 `.app` 时包含 Dock 图标或应用图标展示的清晰截图（只截必要区域，避免带入主人无关私人窗口内容），显示图标在 Dock 生效。
+- [ ] `03-installed-window.png`：经沙箱 `爱生活` 替身用 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离库>` 拉起的爱生活主窗口截图（隔离库数据，只含虚构或空态内容，证明替身启动窗口正常且无终端窗口）。
 
-截图路径列表写进 PR「界面实际效果」或交协调者 Siri 附上（图片本身绝不 `git add`）。
+截图绝对路径清单写进 PR「界面实际效果」交协调者 Siri 查验后附到事项/PR（图片本身绝不 `git add` 入库）。
 
 ### 8.4 停止点：提交 Draft PR 后立即停止（不合并、不关单）
 
-- [ ] 再次运行 `swift build && swift test && Scripts/check.sh` 与 `Scripts/build-app.sh` 确认全绿；确认 `git status --short` 干净、`git diff --check` 与 `git diff --cached --check` 无输出、改动全在 10 文件白名单内。
+- [ ] 再次运行 `swift build && swift test && Scripts/check.sh` 与 `Scripts/build-app.sh` 确认全绿；确认 `git status --short` 干净、`git diff --check` 与 `git diff --cached --check` 无输出、改动全在 9 文件白名单内。
 - [ ] push 当前任务分支并创建 **Draft PR**（仅本 Task 8 允许 push 与建 Draft PR）：
   - 标题固定：`LL #18｜桌面一键启动图标与应用图标设计`；正文按 `.github/pull_request_template.md`，**单独一行** `Closes #18`。
-  - `## 变更`：10 个白名单文件改动摘要、选定图标概念编号与名称（A 青芽向上 / B 舒展日页 / C 晨光跃升）与选定记录（说明预览图附于 Orca 跟踪事项、编号已回填 Issue）、经典 Finder 替身与 `/Applications` 默认位置选择理由（附 AppleScript 挂起、`bookmarkData` 文本编辑器打开等实测对比，`open`/LaunchServices 已验证与物理双击已验证分开陈述）。
+  - `## 变更`：9 个白名单文件改动摘要、非美术范围说明（图标美术由主人 Figma 后补，当前 `Assets/Icon/AppIcon-1024.png` 为临时占位图，主人可决定先合并管线后换图或等 Figma 素材替换后一并合并）、经典 Finder 替身与 `/Applications` 默认位置选择理由（附 AppleScript 挂起、`bookmarkData` 文本编辑器打开等实测对比，`open`/LaunchServices 已验证与物理双击已验证分开陈述）。
   - `## 验收与测试`：逐项对照 Issue #18 验收清单与 `AC18-01`–`AC18-06` 如实标注（含主人拍板的验收第 3 条口径选项 1 或 2），粘贴 `swift build`、`swift test`、`Scripts/build-app.sh`、`Scripts/check.sh`（`80` 的 7 个测试函数全绿）与 README 沙箱实跑结果；验收第 3 条若主人未拍板则该项保持未勾选并明确写原因。
   - `## 界面实际效果`：列出上面 5 张真实截图（脱敏、隔离库虚构数据）与存放位置/已附说明，标明每张是真实桌面还是沙箱路径、是物理双击还是 `open -n --env` 启动；示意图不冒充实测图。
+  - `## 文档偏差说明`（正文新增该小节）：写明取消程序绘制脚本与 `--concept` 接口改纯资产输入槽、当前 `Assets/Icon/AppIcon-1024.png` 为临时占位图（单色 teal 圆角方块，非最终美术），主人 Figma 导出覆盖后重打包/重装即更新图标；安装脚本参数、替身与测试安全契约不变。
   - `## 风险`：ad-hoc 本机签名无分发公证、Carbon API deprecated 但当前系统导出且已实测、`is-alias` 处理悬空替身、`open` 隔离启动必须 `-n --env`、Core 无删除任务接口故默认库写入按主人拍板选项执行、非 admin `/Applications` 不可写时提示 `--dest-dir "$HOME/Applications"`、测试桌面会短暂激活窗口抢焦点。
 - [ ] 核对 PR 存在且远端提交哈希与本地门禁通过提交一致；向协调者报告后由 Siri 推进工单 `In Review` 与集中代码审阅。
 - [ ] Worker 发送 `worker_done` 汇报 PR URL、提交哈希、测试结果摘要、截图路径列表与主人待确认/未验证项后**立即停止**——不合并、不关单、不清理 Worktree，保留会话等待返修。
