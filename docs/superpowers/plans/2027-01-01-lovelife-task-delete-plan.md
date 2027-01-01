@@ -1,6 +1,6 @@
 # LoveLife 任务删除 TDD 实施计划（LL #20）
 
-> 2027-01-01 起草 · 路径 B · 2027-01-01 经审阅由 Siri 定稿（`230b1fc`）并完成 TDD 实现与桌面实测 · 当前状态：**已实现，Draft PR 提交后待集中代码审阅（实现与偏差记录见文末）**。
+> 2027-01-01 起草 · 路径 B · 2027-01-01 经审阅由 Siri 定稿（`230b1fc`）并完成 TDD 实现与桌面实测 · 当前状态：**已实现并提交 [Draft PR #21](https://github.com/Steph36644/LoveLife/pull/21)（待集中代码审阅与负责人合并决定；实现与偏差记录见文末）**。
 >
 > **For agentic workers:** 本计划供实现阶段（发回本对话同一 Worktree/分支后）由本任务执行者按 Task 顺序 TDD 执行。Steps 使用 `- [ ]` 勾选跟踪。每个 Task 必须严格红→绿，先写失败测试、运行记录失败证据、再写最小实现转绿，禁止先写实现再补测试。
 >
@@ -679,7 +679,7 @@ printf 'LOVELIFE_DATA_DIR=%s\nSHOT_DIR=%s\n' "$LOVELIFE_DATA_DIR" "$SHOT_DIR"
 
 ## Task 8：偏差回写、提交、Draft PR 与 Worker 停止点
 
-### - [ ] Step 8.1：两份任务文档偏差回写
+### - [x] Step 8.1：两份任务文档偏差回写
 
 对照最终实现逐项核对并如实回写本计划与设计文档（偏差回写本身允许，但要在文档中明确记录）：
 - 公开/内部方法签名、`Store` 方法签名、错误码、CLI `--json` 键规则与文本输出格式是否与设计完全一致；如有经审阅同意的调整，同步改两份文档并记录「实现偏差说明」。
@@ -687,7 +687,7 @@ printf 'LOVELIFE_DATA_DIR=%s\nSHOT_DIR=%s\n' "$LOVELIFE_DATA_DIR" "$SHOT_DIR"
 - 设计文档头部状态从「待审阅定稿」更新为「已实现并提交 Draft PR（附 PR 编号）」或当时的真实阶段；把各 Task 实测命令结果（含红/绿命令摘要、测试数、脚本结果）写入计划末尾新增的「## 实测记录」小节（不存在则新建该小节）。
 - 检查两份文档与代码注释、`AGENTS.md` 描述无过时冲突（子目录 `AGENTS.md` 无需改则不改）。
 
-### - [ ] Step 8.2：提交前检查与本地 commit
+### - [x] Step 8.2：提交前检查与本地 commit
 
 在仓库根目录执行：
 ```sh
@@ -700,7 +700,7 @@ git diff --cached --check
 - 只暂存白名单内文件（避免 `git add .` 带入意外产物），检查 `git diff --cached` 全文与 `git diff --cached --check`。
 - 本地 commit，提交信息：`LL #20｜任务删除功能与测试数据清理`。
 
-### - [ ] Step 8.3：推送分支并创建指向 `main` 的 Draft PR（实现阶段授权范围内）
+### - [x] Step 8.3：推送分支并创建指向 `main` 的 Draft PR（实现阶段授权范围内）
 
 仅在 Siri/协调者派工进入 TDD 实现且已授权按流程提 Draft PR 时执行（阶段一禁止执行本步）：
 1. 推送当前分支 `Steph36644/ll-20-task-delete` 到 `origin`（普通 push，**禁止 `--force` / 强推**）。
@@ -752,4 +752,4 @@ git diff --cached --check
 - **截图文件名与位置偏差**：原计划 Task 7 示例文件名（`$SHOT_DIR/task-delete-*.png`）按派工要求统一改为任务书指定的固定仓库外路径 `/tmp/ll-20-screenshots/` 下 `01-delete-confirm-dialog.png`、`02-after-delete.png`、`03-cli-delete-sync.png`、`04-archived-readonly.png`；`01` 弹窗图本身已包含删除前收集箱 3 项与任务行上下文，故未另存单独的 before 图。
 - **GUI 操作驱动方式差异（非产品行为差异）**：辅助坐标鼠标点击行文本未触发 `TaskRowView.onTapGesture`，因此选中首个任务改用原生工具栏「显示详情」按钮 `AXPress`（其业务动作即 `store.selectTask(firstVisibleTaskID)`，选中 `任务 #1`）、侧栏切换用 `AXRow` 的 `AXSelected` 原生选中，工具栏刷新用 `刷新` 按钮 `AXPress`（计划允许点刷新替代 ⌘R）；截图统一用非交互 `screencapture -x -R<主窗口区域>`（01–03）与 `screencapture -x -l <主窗口ID>`（04）。过程说明：首次 `nohup &` 启动的测试桌面进程在跨命令间隔被会话回收终止导致第一次弹窗会话中断，改用持久后台任务运行并在单个 Swift 驱动进程内连续跑完取消与删除全链路后全部一次通过；`04` 用 `-l` 重截以保证不含其他遮挡窗口。
 - **唯一未勾选的可选子项**：`Task 7 Step 7.2` 的「带未保存标题/备注草稿时取消删除草稿保持」可选子项保持 `- [ ]`，其余所有必做验收项均已实测通过。
-- Step 8.1–8.3（偏差回写、提交、Draft PR）在提交与建 PR 过程中完成；Step 8.4 于发送 `worker_done` 时执行，保留未勾选直至交接完成。
+- Step 8.1–8.3（偏差回写、本地提交、Draft PR #21 创建与推送）已完成；Step 8.4 于发送 `worker_done` 时执行，保留未勾选直至交接动作发出。
