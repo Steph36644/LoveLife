@@ -129,7 +129,7 @@
 
 #### A. 先区分两件独立事实：「AX 坐标偏移」与「真实几何位置上的 `hitTest` 拦截」
 
-- **事实 1（AX 报告 frame 与真实 NSView 几何不一致）**：同一「删除任务…」按钮，AX 报告 `rect=(868,660,78x20)`（中心 `(907,670)`）；读取按钮底层 `NSView` 的 `frame` 并沿视图层级换算到屏幕（未改动的 `btngeom.txt`：`frameInPGC` 约 `{{21,1434},{92,32}}` 对应记录、`baseHitScreenBBox=(861,707,90,30)`、`baseHitCenter=(906.0,722.0)`、`directCenterScr=(907.0,723.0)`），尺寸约 `90×30`、中心在 `y≈722–723`，比 AX 中心低约 52–53pt。`[AB-HITTEST-SWAP-AND-RESTORE]` 段里 SWAPPED 行 AX_center click=(907,670)` 结果也是 `dialogOpen=False`：**即使临时换成 `NSView` 默认 `hitTest`，按 AX 中心 `(907,670)` 点击也不弹窗**，说明按 AX 中心点击不中包含 AX 几何偏移成分。
+- **事实 1（AX 报告 frame 与真实 NSView 几何不一致）**：同一「删除任务…」按钮，AX 报告 `rect=(868,660,78x20)`（中心 `(907,670)`）；读取按钮底层 `NSView` 的 `frame` 并沿视图层级换算到屏幕（未改动的 `btngeom.txt`：`frameInPGC` 约 `{{21,1434},{92,32}}` 对应记录、`baseHitScreenBBox=(861,707,90,30)`、`baseHitCenter=(906.0,722.0)`、`directCenterScr=(907.0,723.0)`），尺寸约 `90×30`、中心在 `y≈722–723`，比 AX 中心低约 52–53pt。`[AB-HITTEST-SWAP-AND-RESTORE]` 段中 `SWAPPED AX_center click=(907,670)` 结果也是 `dialogOpen=False`：**即使临时换成 `NSView` 默认 `hitTest`，按 AX 中心 `(907,670)` 点击也不弹窗**，说明按 AX 中心点击不中包含 AX 几何偏移成分。
 - **事实 2（在按钮真实几何位置上原实现 `hitTest` 仍不中）**：
   - 干净线扫 `[CLEAN-25-POINT-LINE-SCAN]`（`x=907`，`y` 从 556 到 740 每 8pt 一点，前置窗口且每次点击前 `topLayer0` 为测试 PID）记录 `y=716` 与 `y=724` 等 25 点全部 `dialogOpen=false`。
   - 直接点击真实 AppKit `NSButton` 几何中心：`[NSBUTTON-REAL-GEOM-CLICK]` 段记录递归视图层级找到的真实 `NSButton` 包围盒 `bbox=(864.0, 708.0, 88.0, 28.0)`、`center=(908.0, 722.0)`、`en=1`，随后 `SAFE_POST_OK` 真实鼠标点击该中心输出 `Clicked real NSButton center (908.0,722.0): SAFE_POST_OK (908,722) mods= -> dialog open? False`。这既非 AX 中心也非手算网格猜测点，而是真实按钮视图框中心。
@@ -143,7 +143,7 @@
 | HID event tap（`.cghidEventTap`） | `.hidSystemState` source 常规合成点击 | `Step1 HID tap click` 后 `永久删除 present=false`（`[TAP-SESSION-AND-AXFOCUSED]`） | 基线投递不弹 |
 | Session event tap（`.cgSessionEventTap`） | 同一点位改投 session tap | `Step2 Session tap click` 后 `present=false`（`[TAP-SESSION-AND-AXFOCUSED]`） | 排除 event tap 投递层级差异假象 |
 | 显式 `mouseEventClickState = 1` 与非零 `eventNumber` | 写入非零 `eventNumber` 98765 与不写对比 | `Dialog open? 0`（`[EVNUM-98765]`）；另一次 `evNum=12345` 且 DOWN/UP `click=1` 仍 `Dialog open? 0`（`[CLICKSTATE-12345]`） | 排除合成 `evNum=0` 导致过滤假象；早期不设 clickState 时 `mouseUp` 的 clickCount 为 0 会致 tap 手势不识别，故统一设 1 复测 |
-| 同一点位 `clickState` 0 vs 1 对主列表行 `#5` 的点击 | 同坐标 `(471,468)`，`setCS=0` vs `setCS=1` | `setCS=0` 未选中；`setCS=1` 后输出 `Task header 任务 # after #5 click:` 含 `val=任务 #5`（`[CLICKSTATE0-VS-1-ON-ROW]`） | 正面验证 `clickCount=1` 下真实合成点击能驱动行选中 |
+| 主列表行 `#5` 的 `clickState=1` 正向对照 | 同坐标 `(471,468)` | `setCS=1` 后输出 `Task header 任务 # after #5 click:` 且含 `val=任务 #5`，UP 事件 `click=1`（`[CLICKSTATE0-VS-1-ON-ROW]`；`setCS=0` 未包含在该段原文内，不作本段断言） | 正面验证 `clickCount=1` 下真实合成点击能驱动行选中 |
 | 响应链调用追踪 | 点击 `(907,670)` 后调用 `mouseDown` 方法链日志 | `PlatformGroupContainer` 沿 `DocumentView`/`HostingClipView`/`HostingScrollView` 等容器逐层上传（`[RESPONDER-CHAIN-MOUSEDOWN]`） | 点击进入窗口但沿容器响应链上传，未到删除按钮动作 |
 | `AXPress` 同一按钮 | 调无障碍 press 动作 | `Step4 AXPress` 后 `永久删除 present=true`（`[TAP-SESSION-AND-AXFOCUSED]`） | 按钮 action 闭包与业务逻辑正常，断点在鼠标命中/手势分发 |
 | 同窗口同时刻阳性对照：主列表圆钮「标记为已完成」 | `clickState=1` 真实点击 `(355,311)`，`topLayer0=75947` | 原文 `DB tasks changed by main circle click: [(1, 'open', 'completed', 1, 2)]`（`[POSITIVE-MAIN-CIRCLE-DB]`） | 同窗口、同事件源、同 `clickCount=1` 下真实合成鼠标点击能触发按钮写库 |

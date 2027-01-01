@@ -3474,13 +3474,13 @@ swift test
 
 ### - [ ] Step 8.1（前置条件、隔离启动与两种尺寸首屏位置记录）
 
-前置条件（硬规则）：**先完成 Step 11.1 第 1–4 步编译三个 GUI 工具并确认 `axq session` 输出 `locked=0 trusted=1`（若屏幕仍锁定则跳过本 GUI 子步骤并向 Siri 报告等待解锁，严禁锁屏下跑鼠标脚本）**。然后按 Step 11.2 的直接子进程启动代码块（含固定虚构种子数据与精确 `$LL_PID` 路径断言）启动本工作区 `.build/LoveLife.app`，再补充虚构关联数据（给一个任务加 2 个子任务、给一个目标加 2 个关联日行动、准备一个未归档清单和一个已归档清单），全部用仓库外临时 `LOVELIFE_DATA_DIR`。
+前置条件（硬规则）：**先完成 Step 11.1 第 1–4 步工具准备与编译（含 axact）并确认 `axq session` 输出 `locked=0 trusted=1`（若屏幕仍锁定则跳过本 GUI 子步骤并向 Siri 报告等待解锁，严禁锁屏下跑鼠标脚本）**。然后按 Step 11.2 的直接子进程启动代码块（含固定虚构种子数据与精确 `$LL_PID` 路径断言）启动本工作区 `.build/LoveLife.app`，再补充虚构关联数据（给一个任务加 2 个子任务、给一个目标加 2 个关联日行动、准备一个未归档清单和一个已归档清单），全部用仓库外临时 `LOVELIFE_DATA_DIR`。
 
 视觉核对：记录 `1120×700` 与 `920×560` 两种窗口尺寸下「删除任务…」按钮在首屏（「状态与时间」区内）的 AX 矩形与实际可点中心坐标（`axq find <pid> 删除任务…` 打印值记入执行记录；基线同按钮初始 AX `y=1343` 在视口外，修复后应在首屏 `y` 远小于窗口底边且无需长滚动）。若圆角卡片上下间距或边距与原视觉差距明显，可在 `TaskDetailView.swift` 白名单范围内微调 `listRowInsets` 的 `top`/`bottom`/`leading`/`trailing` 数值（如改为 `top: 9, bottom: 9` 或 `top: 10, bottom: 10`），**每次改数值后必须同步更新设计与实施计划中的 `listRowInsets` 数值说明（在两份文档该处同步改为同一数值并在偏差记录注明），并重新执行本 Task 与 Task 11 全部相关 GUI 项**。未微调则在偏差记录写明「insets 保持 `top: 8, leading: 16, bottom: 8, trailing: 16`」。
 
 ### - [ ] Step 8.2（编译门禁 + D1–D15 完整详情真实事件核对清单）
 
-若 Step 8.1 微调过代码或尚未打包，先运行 `swift build --product LoveLifeDesktop && Scripts/build-app.sh`（并在改代码后重开测试实例再核对）。`桌面与根因证据的三层边界（两份文档统一如实口径）：① **基线根因复现证据已齐**：在解锁会话中对未改动的基线 App 用隔离临时库完成了真实鼠标/键盘事件、AX 读取、`NSWindow.sendEvent` spy、纯坐标 `hitTest` 与 `hitTest` 单变量可逆替换实验及截图 00–21（详见 §3）；② **小样验证边界**：`List` `.listStyle(.plain)` 卡片小样（模式 6）已编译并验证卡片内输入框与单个按钮可真实点击，窗口根确认弹窗小样只验证了**同步提交与简化绑定 setter**，模式 6 只证明基础卡片容器可行、小样弹窗未验证生产的异步 `Task` 闭包、值类型快照传参与生产完整 `TaskDetailView` 多控件矩阵；③ **完整桌面补丁整窗 GUI 复核尚未完成**：因当时桌面锁屏，完整桌面补丁的整窗真实事件矩阵**尚未实测通过**，必须在第二阶段实现后、屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时跑通 D 子清单、R 子清单与 G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目） 全部真实事件核对，未跑通前不得写成已实测通过。`
+若 Step 8.1 微调过代码或尚未打包，先运行 `swift build --product LoveLifeDesktop && Scripts/build-app.sh`（并在改代码后重开测试实例再核对）。桌面与根因证据的三层边界（两份文档统一如实口径）：① **基线根因复现证据已齐**：在解锁会话中对未改动的基线 App 用隔离临时库完成了真实鼠标/键盘事件、AX 读取、`NSWindow.sendEvent` spy、纯坐标 `hitTest` 与 `hitTest` 单变量可逆替换实验及截图 00–21（详见 §3）；② **小样验证边界**：`List` `.listStyle(.plain)` 卡片小样（模式 6）已编译并验证卡片内输入框与单个按钮可真实点击，窗口根确认弹窗小样只验证了**同步提交与简化绑定 setter**，模式 6 只证明基础卡片容器可行、小样弹窗未验证生产的异步 `Task` 闭包、值类型快照传参与生产完整 `TaskDetailView` 多控件矩阵；③ **完整桌面补丁整窗 GUI 复核尚未完成**：因当时桌面锁屏，完整桌面补丁的整窗真实事件矩阵**尚未实测通过**，必须在第二阶段实现后、屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时跑通 D 子清单、R 子清单与 G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目） 全部真实事件核对，未跑通前不得写成已实测通过。
 
 下表所有被测按钮、勾选、开关、菜单、文本框焦点/选字与键盘输入均用 `gui_driver`/`gcheck.py` 真实 `CGEvent` 鼠标与键盘事件驱动（禁止用 `AXPress` 触发被测控件）。表格中 `g` 指 `python3 /tmp/ll23-gui-tools/gcheck.py`（用法见 Step 11.2）。
 
@@ -3518,7 +3518,7 @@ swift test
 
 ### - [ ] Step 9.2（静态检查 + 编译门禁 + 隔离库右键/命中子清单 R1–R6）
 
-前置条件：同 Task 8 Step 8.1 的硬规则——**先完成 Step 11.1 第 1–4 步编译三个工具并确认 `axq session` 输出 `locked=0 trusted=1`（若屏幕仍锁定则跳过 GUI 子步骤并向 Siri 报告等待解锁，严禁锁屏下跑鼠标脚本）**；测试 App 启动方式统一用 Step 11.2 的直接子进程启动代码块（不用 LaunchServices 复用实例，启动后核对精确 `$LL_PID` 命令路径）。
+前置条件：同 Task 8 Step 8.1 的硬规则——**先完成 Step 11.1 第 1–4 步工具准备与编译（含 axact）并确认 `axq session` 输出 `locked=0 trusted=1`（若屏幕仍锁定则跳过 GUI 子步骤并向 Siri 报告等待解锁，严禁锁屏下跑鼠标脚本）**；测试 App 启动方式统一用 Step 11.2 的直接子进程启动代码块（不用 LaunchServices 复用实例，启动后核对精确 `$LL_PID` 命令路径）。
 
 先执行静态与编译门禁：
 
@@ -3697,7 +3697,7 @@ print("WHITELIST_OK", len(changed), "changed paths, all within 23 allowed paths"
 
 ### - [ ] Step 11.1（安全闸：屏幕解锁与权限检查 + 编译 GUI 工具到 `/tmp`）
 
-屏幕锁定下 AX 只能读到锁屏代理元素（本阶段收尾实测当屏幕锁定 `CGSSessionScreenIsLocked=1`、`loginwindow` 前置时，连未改动的基线 App 也读不到窗口内容）。因此先编译下面三个工具（工具源码均已在第一阶段编译验证通过；`axq` **刻意不提供 `AXPress`/`press` 子命令**，从工具层面防止用 `AXPress` 冒充被测鼠标点击）：
+屏幕锁定下 AX 只能读到锁屏代理元素（本阶段收尾实测当屏幕锁定 `CGSSessionScreenIsLocked=1`、`loginwindow` 前置时，连未改动的基线 App 也读不到窗口内容）。因此编译 `gui_driver`、`axq`、`axact` 三个 Swift 工具并准备 `gcheck.py`（`axact.swift` 为本轮新增源码，以本步骤 `swiftc` 编译通过为准，其余三个工具源码已在第一阶段验证；`axq` **刻意不提供 `AXPress`/`press` 子命令**，从工具层面防止用 `AXPress` 冒充被测鼠标点击）：
 
 1. 把 `gui_driver.swift` 源码（下方）写入 `/tmp/ll23-gui-tools/gui_driver.swift`。
 2. 把 `axq.swift` 源码（下方）写入 `/tmp/ll23-gui-tools/axq.swift`。
