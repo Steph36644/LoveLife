@@ -18,7 +18,7 @@
 主公实际使用后反馈「删除任务… 点不动」，同时需要右键删除与多选批量删除。代码走查确认 #20 的结构性缺口：
 
 1. `TaskDetailView.swift:36-53` 根容器是 `ScrollView + VStack(spacing: 18)`，`deleteSection` 放在 `historySection` 之后的最底部（`TaskDetailView.swift:300-311`）。
-2. `TaskDetailView.swift:75-87` 在详情内部挂 `.confirmationDialog`，确认按钮闭包含 `guard !store.isBusy, !isReadOnly else { return }`（第 81 行）静默早退；`PlannerStore.deleteTask` 失败路径只 `setError` 不 `refresh`（`PlannerStore.swift:328-331`）。
+2. `TaskDetailView.swift:75-87` 在详情内部挂 `.confirmationDialog`，确认按钮闭包含 `guard !store.isBusy, !isReadOnly else { return }`（第 81 行）静默早退；基线 `PlannerStore` 删除包装方法（基线 `PlannerStore.swift:328-331`）失败路径只 `setError` 不 `refresh`（`PlannerStore.swift:328-331`）。
 3. `TaskRowView.swift:140-161` 的 `.contextMenu` 无删除项；`PlannerStore` 只有 `selectedTaskID: Int64?` 单选；Core/CLI 均只支持单条删除。
 4. `TaskRowView.swift:78-81` 标题 `Text` 带 `.textSelection(.enabled)`，行外层同时挂 `.focusable()` 与 `.onTapGesture`（123-126 行）；`PlannerStore.selectTask`（246-276 行）在 `makeDetail` 完成前不清 `selectedTaskDetail`、不改 `selectedTaskID`、不置加载态。
 
@@ -47,7 +47,7 @@
 | --- | --- | --- | --- |
 | 1 | Q1 根因现场是否已复现清楚、主公「点不动」到底是什么原因 | 已用隔离临时库 + 虚构任务在 macOS 27.3（26C62）实机复现。主因是 Inspector 内 `ScrollView`（`HostingScrollView`）的 `PlatformGroupContainer` 重写了 `hitTest:`，真实鼠标点击落到容器自身而不分发给详情按钮（`AXPress` 绕过 `hitTest` 所以 #20 验收全绿但真人点不动）；叠加弹窗内 `guard !store.isBusy, !isReadOnly else { return }` 静默吞点击、删除入口在长滚动最底部（`y=1343`）、标题 `.textSelection` 吞行点击、详情异步切换驻留旧任务与弹窗跨目标切换删错 ID。 | 备选「只把按钮 `.disabled` 补全」被实机证据否定：按钮 `enabled=true` 时真实点击仍 0 响应，必须换详情根容器并修 `hitTest` 链路。 |
 | 2 | Q2 多选支持哪些组合键 | 普通单击单选；`Shift + 点击` 按当前列表 `orderedIDs` 从锚点连续范围选择（正反向、跨滚动、锚点不动）；`⌘ + 点击` 切换单项选中/取消；`⌘A` 全选当前列表可见任务（仅当前列表 `orderedIDs`，绝不跨全库，输入框聚焦时不劫持文本全选）；`Shift + ⌘` 同按时 **Shift 优先**（按范围选择处理）。多选 >1 时按 `Esc` 清空多选。 | 备选 `⌘` 优先于 `Shift` 或支持「Shift 追加到现有选中集」（macOS 部分应用风格）：选定闭区间替换 + 锚点固定是 Finder/邮件标准直觉，规则最简单可单测。 |
-| 3 | Q3 多选时详情面板显示什么 | 选中 >1 项时 Inspector 显示 `TaskSelectionSummaryView`：`已选中 N 项任务` 摘要、前 10 项标题预览与批量操作区（`删除 N 个任务…`、`取消多选`），不显示单任务可编辑表单；单选 1 项时显示现有 `TaskDetailView`，且 `taskSelection.selectedIDs` 恰为 `[该项 ID]`。 | 备选「多选时仍显示第一个选中任务详情并在顶部加批量按钮」：容易把「显示的是 A」误当「只删 A」或在多选下误改 A 的字段，故不采用。 |
+| 3 | Q3 多选时详情面板显示什么 | 选中 >1 项时 Inspector 显示 `TaskSelectionSummaryView`（`已选中 N 项任务` 摘要，数量 N 取 `store.batchDeleteTargetIDs.count`、前 10 项标题预览与批量操作区 `删除 N 个任务…`/`取消多选`，不显示单任务可编辑表单）。`taskSelection` 只表示当前主列表行选中集合：普通单击任务行或右键「查看详情」令 `taskSelection = [该项 ID]` 并显示 `TaskDetailView`；从详情内关联行动/子任务按钮或周/月展开关联行动按钮跳转时调 `openRelatedTaskDetail(id:)`，`taskSelection.reset()`（允许 0 行高亮）并显示关联任务详情，后续 `⌘R`/激活刷新不清除该详情。 | 备选「多选时仍显示第一个选中任务详情并在顶部加批量按钮」：容易把「显示的是 A」误当「只删 A」或在多选下误改 A 的字段，故不采用。 |
 | 4 | Q4 详情里删除按钮放在哪里 | 从长滚动最底部的独立 `deleteSection` 移入「状态与时间」（`statusSection`）区内的独立 `Divider()` 分隔行（「永久删除」小标题 + 红色 `删除任务…`），与上方 `完成`/`取消任务` 明确分组，保留一次二次确认；同时在所有任务行 `.contextMenu` 增加分组分隔的 `删除任务…`。 | 备选「固定在详情底部工具栏悬浮条」：需改动 `inspector` 外层布局且遮挡卡片内容；移入首屏「状态与时间」区在 `1120×700` 窗口实测首屏可达（原 `取消任务` 在 `y=467`，删除行位于其下约 60–100pt 内，远小于一屏）。 |
 | 5 | Q5 删除前是否自动备份、保留多少份 | 桌面**所有永久删除（单条与批量统一）**在执行前自动做本地一致性备份，目录默认 `<数据目录>/Backups/AutoDelete/`（默认即 `~/Library/Application Support/LoveLife/Backups/AutoDelete/`），文件名前缀 `LoveLife-AutoDelete-`，目录 `0700`、文件 `0600`，保留最近 **20** 份（仅清理该完整前缀的普通文件，绝不清理 `LoveLife-` 手动备份或其他目录文件）；备份失败 fail closed 中止本次删除并显示明确错误，不提供默认开启的「仍要强行删除」。 | 备选「仅批量 >1 自动备份」：单条永久删除同样不可恢复且更易手滑，统一备份规则更少分叉；备份目录独立子目录避免与用户手动备份混放。 |
 | 6 | Q6 已归档清单里的任务能否删除 | 延续 v0.1 / #20 的**视图级 `isReadOnly` 口径**：当前侧栏选中的是已归档清单（`.list(id)` 且 `collection.archived == true`）时，该视图内行右键与详情（含多选摘要）删除一律禁用并给出就近原因文案；若归档清单所属任务出现在非只读视图（如收集箱、日/周/月计划）中，则按该非只读视图规则允许删除。 | 备选「只要任务属于已归档清单，在任何视图都禁止删除」：与 #20 §6.4 已验收口径不一致，会增加跨视图不一致；故延续视图级口径。 |
@@ -87,7 +87,7 @@
 
 ### 3.3 核心新根因（H0）机制详解：为什么 `AXPress` 全绿而真人「点不动」
 
-1. **事件分发断点**：合成与真实鼠标点击均正确进入了 `NSWindow.sendEvent`（只读 spy 日志确认 `locationInWindow` 换算正确，例如屏幕 `(907,723)` 对应窗口内 `(827,37)`，`key=1`、`modal=nil`、`clickCount=1`）。随后 `hitTest:` 链进入 SwiftUI 的 `HostingScrollView.PlatformGroupContainer`：runtime 方法列表核实该类**重写了 `hitTest:`**（`hitTestOverridden=1`），传入点位于按钮内部 `PlatformGroupContainer` 局部 frame 正中心（按钮 `frame={21,1434},{92,32}` 中心 `(67,1450)`）时，它仍返回 **`PlatformGroupContainer` 自身**，不走 `NSView` 基类 `hitTest` 向下找到 `SwiftUIAppKitButton`。随后 `mouseDown:` 从 `PlatformGroupContainer` 沿响应链一路 `super` 传到 `AppKitWindow`/`AppDelegate`，按钮动作永远不触发。
+1. **事件分发断点**：合成与真实鼠标点击均正确进入了 `NSWindow.sendEvent`（只读 spy 日志确认 `locationInWindow` 换算正确，例如屏幕 `(907,723)` 对应窗口内 `(827,37)`，`key=1`、`modal=0`、`clickCount=1`，输出见 `ab-transcript.txt`）。随后 `hitTest:` 链进入 SwiftUI 的 `HostingScrollView.PlatformGroupContainer`：runtime 方法列表核实该类**重写了 `hitTest:`**（`hitTestOverridden=1`）；对窗口根视图直接发纯坐标 `hitTest` 消息（只传 `CGPoint`，不创建或投递任何 `CGEvent`）得到的返回对象是 `PlatformGroupContainer`，而不是按钮 `SwiftUIAppKitButton`。按钮的真实 `NSView` frame 换算屏幕位置在 `btngeom.txt` 中为 `baseHitScreenBBox=(861,707,90,30)`（中心约 `(906,722)`/`(907,723)`）。随后合成点击的 `mouseDown:` 从 `PlatformGroupContainer` 沿响应链一路 `super` 上传到 `AppKitWindow`，按钮 action 不触发（响应链调用见 `ab-transcript.txt` 的 `[RESPONDER-CHAIN-MOUSEDOWN]` 段）。
 2. **AX 坐标与真实 NSView 命中位置偏离**：同一「删除任务…」按钮，AX 报告中心约 `y=670`（矩形 `(868,660,78x20)`），而替换 `hitTest` 后真实命中弹窗的 `NSView` 位置在 `y=717..723`（相差约 53pt）。这说明 `.inspector` 内 `ScrollView` 内容坐标到 AX 报告位置之间还存在一层偏移，进一步让按 AX 坐标点击无法落到按钮真实位置。
 3. **`AXPress` 掩盖缺陷**：`AXPress` 直接调用控件的 accessibility press action 闭包，**完全绕过 `NSWindow` 鼠标分发、`hitTest` 与 `mouseDown` 响应链**。这也是 H0 改动测试的 PlatformGroupContainer 内存替换后，按 AX 中心 `(907,670)` 点击仍不弹、而按真实 `NSView` 位置 `(907,723)`/`(907,717)` 点击立即弹的原因。#20 设计文档「实现与偏差记录」自述桌面删除验收经 `AXPress` 驱动（坐标点击行文本未触发 `onTapGesture` 时改用工具栏 `显示详情` 的 `AXPress`），因此 #20 单元测试与脚本全绿、AX 验收也通过，但真人用鼠标点击详情按钮必然「点不动」。
 4. **小样容器修复方案对比（macOS 27.3 实机，`.inspector` 内各模式逐一真实鼠标点击 AX 中心测试）**：
@@ -114,7 +114,7 @@
 | 已确认根因 | 本文设计修复机制（对应章节） |
 | --- | --- |
 | H0：Inspector `ScrollView` 内按钮对真实鼠标点击不响应 | `TaskDetailView` 与新建 `TaskSelectionSummaryView` 根均改为 `List` `.listStyle(.plain)` 承载卡片行（§5.1、§5.2），经模式 6 小样验证 AX 中心真实点击全链路通过；GUI 验收硬性要求被测入口用真实鼠标事件点击，禁用 `AXPress` 替代（§9.3） |
-| 线索 A2/A3：确认闭包静默 `guard` 早退、无反馈关窗 | 弹窗确认按钮只 `.disabled(store.isBusy)`（忙碌可见置灰）；`confirmPendingDelete` 内对 `isBusy` 报明确错误不关窗、对确认时变成只读的视图明确报错并关闭、备份失败/删除失败均给明确错误文案；源码中禁止任何删除确认路径出现静默 `guard ... else { return }`（§5.4、§5.5） |
+| 线索 A2/A3：确认闭包静默 `guard` 早退、无反馈关窗 | 按钮闭包同步捕获快照传给 `confirmPendingDelete(items:)`，点击后系统弹窗立即关闭，按钮 `.disabled(store.isBusy)`；函数内所有防御分支（忙碌/变只读/备份失败/删除失败/空目标）都有明确 `setError` 可见错误文案显示在主区常驻横幅（Inspector 详情/摘要删除区就近同步显示），绝不无反馈早退；删除失败按 `refresh()` 返回值决定是否写「已刷新列表」，刷新失败保留 `isShowingStaleData`（§5.4、§5.5） |
 | 线索 A4：失败不刷新、残留已删行与旧计数；`refresh` 清错误顺序 | 删除失败分支先 `await refresh()` 移除外部已删残留行与修剪选中集，再 `setError(...)` 显示错误（§5.5）；Core 严格原子保证失败即 0 删除 |
 | 线索 B：入口深埋 `y=1343`、只读无就近原因 | 删除入口移入首屏「状态与时间」区 `Divider` 独立行，就近显示三态原因文案（含只读原因与自动备份说明）（§5.1）；行右键同步提供就近入口（§4.5） |
 | 线索 C1：标题 `.textSelection` 吞点击 | 移除标题 `.textSelection(.enabled)`，保留整行 `.contentShape(Rectangle())` 与 `onTapGesture`；高亮改读 `taskSelection.selectedIDs`（§4.4） |
@@ -128,30 +128,32 @@
 #### A. 先区分两件独立事实：「AX 坐标偏移」与「真实几何位置上的 `hitTest` 拦截」
 
 - **事实 1（AX 报告 frame 与真实 NSView 几何不一致）**：同一「删除任务…」按钮，AX 报告 `rect=(868,660,78x20)`（中心 `(907,670)`）；而读取按钮底层 `NSView` 的 `frame` 并沿视图层级换算到屏幕（`/tmp/ll23-doc-repro/btngeom.txt`：`frameInPGC={{21, 1434}, {92, 32}}`，`baseHitScreenBBox=(861,707,90,30)`，`baseHitCenter=(906.0,722.0)`，`directCenterScr=(907.0,723.0)`），尺寸为 `90×30`、中心在 `y≈722–723`，比 AX 中心低约 **52–53pt**。A/B 日志中 `[SWAPPED] AX_center click=(907,670) -> dialogOpen=False` 直接证明：**即使临时把 `hitTest` 换成 `NSView` 默认实现，按 AX 中心 `(907,670)` 点击也不弹窗**——所以「按 AX 中心点不中」含有 AX 几何偏移成分。
-- **事实 2（在按钮真实 NSView 位置 `(907,723)` 原实现 `hitTest` 仍不中）**：干净线扫（`x=907`，`y` 从 556 到 740 每 8pt 一点，前置窗口单窗口状态）输出 `y=716 -> dialogOpen=false`、`y=724 -> dialogOpen=false`，25 点全 `false`；A/B 单变量对照（`/tmp/ll23-doc-repro/ab_swap_test.swift`，每次点击前设滚动条到底、`clickCount` 显式设为 1）：
+- **事实 2（在按钮真实 NSView 位置 `(907,723)` 原实现 `hitTest` 仍不中）**：干净线扫（见 `ab-transcript.txt` 的 `[CLEAN-25-POINT-LINE-SCAN]` 段与 `/tmp/ll23-doc-repro/scan_out.txt` 当前文本——后者已注明系该真实会话输出摘录；`x=907`，`y` 从 556 到 740 每 8pt 一点）输出 `y=716` 与 `y=724` 均 `dialogOpen=false`，25 点全 `false`；A/B 单变量对照（`/tmp/ll23-doc-repro/ab_swap_test.swift`，每次点击前设滚动条到底、`clickCount` 显式设为 1）：
   - 原实现恢复后：`[ORIG_RESTORED] y+53 click=(907,723) -> dialogOpen=False`（同时 `[ORIG_RESTORED] AX_center click=(907,670) -> dialogOpen=False`）。
   - 同实例内存临时替换 `PlatformGroupContainer.hitTest:` 为 `NSView` 默认实现后：同样坐标 `[SWAPPED] y+53 click=(907,723) -> dialogOpen=True`、`y+47 (907,717) -> dialogOpen=True`，输入框真实几何点 `(1020,268)` 点击后 `FocusedUI: role=AXTextField label=任务标题`（而 AX 中心 `(1020,215)` 同样未聚焦）。
   - 恢复原始 `hitTest:` 后（日志 `RESTORED ORIG PGC HITTEST`）再点 `(907,723)` 又回到 `dialogOpen=False`。
-  - **因果结论**：`PlatformGroupContainer` 重写的 `hitTest:` 独立解释「点到了按钮真实 NSView 位置 `(907,723)` 原实现仍不弹、只换 `hitTest` 后同坐标同事件立即弹、恢复又失效」；坐标偏移额外解释「为什么按 AX 中心 `(907,670)` 点连换容器实现后也不中」。二者叠加造成真人按屏幕/AX 位置点击详情按钮「点不动」。另外，进程内直接调用纯坐标 `contentView.hitTest(locationInWindow)`（`chain_del_AX_center.txt` / `chain_del_plus53.txt` 中 `hit(cv, locWin)=PlatformGroupContainer`）**完全不经过任何 `CGEvent` 创建或投递**，与事件源、`eventNumber`、`clickCount`、event tap 全部无关，其结果同样指向 `PlatformGroupContainer` 而非按钮。
+  - **因果结论**：`PlatformGroupContainer` 重写的 `hitTest:` 独立解释「点到了按钮真实 NSView 位置 `(907,723)` 原实现仍不弹、只换 `hitTest` 后同坐标同事件立即弹、恢复又失效」；坐标偏移额外解释「为什么按 AX 中心 `(907,670)` 点连换容器实现后也不中」。二者叠加造成真人按屏幕/AX 位置点击详情按钮「点不动」。另外，进程内直接对窗口根视图调用 `[cv hitTest:locWin]` 的纯坐标结果（`chain_del_AX_center.txt` / `chain_del_plus53.txt` 的第 1–2 行直接返回记录 `hit(cv, locWin)=...PlatformGroupContainer`；**这两份文件第 3 行起用错误坐标换算手算的 `child d=...` 行不作为命中因果证据，仅直接 `hitTest` 返回值、`SwapProbe` 的坐标换算与 A/B 可逆实验有效**）完全不经过任何 `CGEvent` 创建或投递，与事件源、`eventNumber`、`clickCount`、event tap 全部无关。
+
+**补充直接几何中心证据**：`ab-transcript.txt` 的 `[NSBUTTON-REAL-GEOM-CLICK]` 段（原样会话输出）记录探针通过递归视图层级找到真实 AppKit `NSButton`，其几何包围盒 `bbox=(864.0, 708.0, 88.0, 28.0)`、`center=(908.0, 722.0)`、`en=1`；用带顶层窗口归属保护的真实鼠标点击直接点击该中心 `(908, 722)`（既非 AX 中心、也非手算网格偏移点），实测输出 `Clicked real NSButton center (908.0,722.0): SAFE_POST_OK (908,722) mods= -> dialog open? False`。按钮 AX 几何与真实几何文件 `btngeom.txt` 均保持原样未改动（`scan_out.txt` 的整理来源已写入该文件首行说明）。
 
 #### B. 合成 `CGEvent` 投递参数变体对照（排除事件源 / eventNumber / clickCount / tap 位置假象）
 
 | 投递变体（实测脚本与留存输出） | 参数与 spy 观测 | 删除任务按钮结果 | 对照结论 |
 | --- | --- | --- | --- |
-| HID event tap（`.cghidEventTap`）+ `.hidSystemState` source | 常规合成点击 | `present=false`（line 677 Step1） | 基线投递方式不弹 |
-| Session event tap（`.cgSessionEventTap`） | 同一点位改投 session tap | `present=false`（line 677 Step2） | **排除 event tap 投递层级差异假象** |
-| 显式 `mouseEventClickState = 1` vs 不设 | 不设时 spy 实测 `EV LU` 的 `click` 字段为 **0**（`mouseUp` clickCount=0 会使 SwiftUI tap 手势不识别）；设 1 后 spy 实测 DOWN `click=1`、UP `click=1` | 设 `click=1` 后点 AX 中心仍 `Dialog open? 0`（line 1436/1499 输出） | 我们发现并排除了「合成事件默认 clickCount=0」这一测试假象；所有关键删除按钮结论均建立在 `click=1` 的点击上 |
-| `setCS=0`（UP `click=0`）vs `setCS=1` 对主列表行 `#5` 的点击 | 同坐标 `(471,468)` | `setCS=0` 未选中（header 未变 `任务 #5`），改 `setCS=1` 立即显示 `任务 #5`（line 1905/1912） | 正面验证 `clickCount=1` 修正后真实合成点击能驱动选中 |
-| 非零 `eventNumber`（写入 `98765` 或 `12345`） | spy 实测 DOWN/UP `click=1` 且 `evNum` 非零（如 `12345`） | 仍 `Dialog open? 0`（line 1422/1436） | **排除合成事件 `evNum=0` 导致被过滤的假象** |
-| `AXPress` 同一按钮 | 调无障碍 press 动作 | 立即 `永久删除 present=true`（line 677 Step4） | 按钮 action 闭包与业务逻辑本身正常，断点在鼠标命中/手势分发 |
-| 同窗口同时刻阳性对照：主列表 `.plain` 圆钮「标记为已完成」 | `clickState=1` 真实点击 `(355,311)`，`topLayer0=75947` | DB 任务 #1 由 `open` 变 `completed`、`revision 1→2`（line 1979 `DB tasks changed by main circle click: [(1, 'open', 'completed', 1, 2)]`） | **同窗口、同事件源、同 tap、同 `clickCount=1` 下真实合成鼠标点击能正常触发按钮写库**——只是详情 `ScrollView` 内按钮不行 |
+| HID event tap（`.cghidEventTap`）+ `.hidSystemState` source | 常规合成点击 | `present=false`（`ab-transcript.txt` 的 `[TAP-SESSION-AND-AXFOCUSED]` 段 Step1） | 基线投递方式不弹 |
+| Session event tap（`.cgSessionEventTap`） | 同一点位改投 session tap | `present=false`（`ab-transcript.txt` 的 `[TAP-SESSION-AND-AXFOCUSED]` 段 Step2） | **排除 event tap 投递层级差异假象** |
+| 显式 `mouseEventClickState = 1` vs 不设 | 不设时 spy 实测 `EV LU` 的 `click` 字段为 **0**（`mouseUp` clickCount=0 会使 SwiftUI tap 手势不识别）；设 1 后 spy 实测 DOWN `click=1`、UP `click=1` | 设 `click=1` 后点 AX 中心仍 `Dialog open? 0`（`ab-transcript.txt` 的 `[CLICKSTATE-12345]` 与 `[TAP-SESSION-AND-AXFOCUSED]` 段） | 我们发现并排除了「合成事件默认 clickCount=0」这一测试假象；所有关键删除按钮结论均建立在 `click=1` 的点击上 |
+| `setCS=0`（UP `click=0`）vs `setCS=1` 对主列表行 `#5` 的点击 | 同坐标 `(471,468)` | `setCS=0` 未选中（header 未变 `任务 #5`），改 `setCS=1` 立即显示 `任务 #5`（`ab-transcript.txt` 的 `[CLICKSTATE0-VS-1-ON-ROW]` 段） | 正面验证 `clickCount=1` 修正后真实合成点击能驱动选中 |
+| 非零 `eventNumber`（写入 `98765` 或 `12345`） | spy 实测 DOWN/UP `click=1` 且 `evNum` 非零（如 `12345`） | 仍 `Dialog open? 0`（`ab-transcript.txt` 的 `[EVNUM-98765]` 与 `[CLICKSTATE-12345]` 段） | **排除合成事件 `evNum=0` 导致被过滤的假象** |
+| `AXPress` 同一按钮 | 调无障碍 press 动作 | 立即 `永久删除 present=true`（`ab-transcript.txt` 的 `[TAP-SESSION-AND-AXFOCUSED]` 段 Step4） | 按钮 action 闭包与业务逻辑本身正常，断点在鼠标命中/手势分发 |
+| 同窗口同时刻阳性对照：主列表 `.plain` 圆钮「标记为已完成」 | `clickState=1` 真实点击 `(355,311)`，`topLayer0=75947` | DB 任务 #1 由 `open` 变 `completed`、`revision 1→2`（`ab-transcript.txt` 的 `[POSITIVE-MAIN-CIRCLE-DB]` 段，原文 `DB tasks changed by main circle click: [(1, 'open', 'completed', 1, 2)]`） | **同窗口、同事件源、同 tap、同 `clickCount=1` 下真实合成鼠标点击能正常触发按钮写库**——只是详情 `ScrollView` 内按钮不行 |
 
 `NSWindow.sendEvent` 只读 spy 还证明鼠标 DOWN/UP 确实进入了目标窗口的 `sendEvent`（`locInWin` 换算正确，如屏幕 `(907,723)` 对应窗口内 `(827,37)`，`key=1`、`modal=0`、`click=1`）。注：`EV` 行的 `hitCV`/`hitSup` 只是 spy 在 `sendEvent` 入口自算的 `hitTest` 快照（主列表按钮生效点击的 `hitCV` 快照也会显示外层 `PlatformGroupContainer`），因此本文**不以 `hitCV` 类名单独当判据**，只以上表的按钮动作/DB 结果、`hitTest` 单变量 A/B 和纯坐标 `hitTest` 调用作为判据。
 
 #### C. 窗口遮挡、同名窗口、窗口状态与剪贴板核对
 
 - **确实存在同名窗口，但已被逐点 PID 守卫严格隔离**：`covering.swift` 实测窗口栈记录显示，屏幕上除测试窗口（如 `wid=10444 owner=62661(爱生活) title="任务详情" rect=(80,60,1120x700)`）外，用户正式 App（PID `41005`）也有一个同名窗口 `wid=10136 owner=41005(爱生活) title="任务详情" rect=(0,29,1440x851)` 位于其下方（`CGWindowList` 数组按从前到后顺序返回，测试窗口排在前、正式 App 窗口排在后），另有 WPS/程序坞等背景窗口。
-- **被计入统计的点击 100% 落在测试窗口最上层，零越界**：所有点击工具（`axcmd.swift` 第 163 行、`safepost.swift`、`ab_swap_test.swift`）在创建并投递鼠标事件之前都先读 `CGWindowListCopyWindowInfo` 并检查 `topLayer0Pid(pt) == pid`（该点最上层 `layer == 0` 窗口的 owner PID 必须严格等于目标测试 PID），不满足则 `print("ABORT_CLICK ..."); exit(3)` **拒绝投递**。实测一次点选超出测试窗口底边（测试窗口底边 `y=760`）的位置 `(1126,877)` 时触发了 `ABORT_CLICK ... topLayer0=Optional((41005, "爱生活")) code=3` 且没有任何鼠标事件发出（line 520 原始输出）——反而实证守卫拦截有效。干净线扫每次点击都记录 `topLayer0=75947`（如 line 2029 `POS_CONTROL before ... topLayer0=75947`），即统计为「0 弹窗」的每一次点击都落在测试窗口自身最上层，**没有任何一次落到正式 App 同名窗口上**。
+- **被计入统计的点击 100% 落在测试窗口最上层，零越界**：所有点击工具（`axcmd.swift` 第 163 行、`safepost.swift`、`ab_swap_test.swift`）在创建并投递鼠标事件之前都先读 `CGWindowListCopyWindowInfo` 并检查 `topLayer0Pid(pt) == pid`（该点最上层 `layer == 0` 窗口的 owner PID 必须严格等于目标测试 PID），不满足则 `print("ABORT_CLICK ..."); exit(3)` **拒绝投递**。实测一次点选超出测试窗口底边（测试窗口底边 `y=760`）的位置 `(1126,877)` 时触发了 `ABORT_CLICK ... topLayer0=Optional((41005, "爱生活")) code=3` 且没有任何鼠标事件发出（`ab-transcript.txt` 的 `[GUARD-ABORT-OUTSIDE-WINDOW]` 段原文）——反而实证守卫拦截有效。干净线扫每次点击都记录 `topLayer0=75947`（如 `ab-transcript.txt` 的 `[CLEAN-25-POINT-LINE-SCAN]` 段首行 `POS_CONTROL before: click main circle at (355.5, 311.5), topLayer0=75947`），即统计为「0 弹窗」的每一次点击都落在测试窗口自身最上层，**没有任何一次落到正式 App 同名窗口上**。
 - **AX 查找与窗口数隔离**：AX 元素查找一律从 `AXUIElementCreateApplication(测试PID)` 出发按 PID 隔离（不会混入 PID 41005 的 AX 节点）；多次 `winstate` 实测目标测试 App `AXWindows count=1`（仅一个主窗口 `AXMain=1`，干净 A/B 轮 `AXFocused=1`），弹窗未开前 `modalWin=nil`。
 - **窗口前置状态**：H0 全部鼠标对照均在测试 App **已前置**（`Frontmost PID == 测试PID`、`AXMain=1`）下取得；非前置（非 key/main）窗口下的鼠标点击尚未在解锁态单独测试，列入第二阶段 G34 补测（结果作为补充证据，不改变上述单变量 `hitTest` 因果结论）。
 - **剪贴板核对**：全部复现脚本源码（`axcmd.swift`、`safepost.swift`、`ab_swap_test.swift` 等）经检索**不含任何 `NSPasteboard`/`pbcopy`/`pbpaste` 写或读调用**，也无模拟 `⌘V` 粘贴，点击路径不经过剪贴板；为完全闭环，第二阶段 G34 增加只读 `NSPasteboard.general.changeCount` 前后不变核对（只读计数、不读取剪贴板文本内容以保护隐私）。
@@ -202,11 +204,14 @@ public struct TaskSelectionState: Equatable, Sendable {
 | `prune(keeping:)` | `selectedIDs = selectedIDs.intersection(validIDs)` | 若 `anchorID == nil` 或 `anchorID ∉ validIDs` 改为 `nil`（不改指其他行） | 只移除不存在/失效 ID，绝不自动新增选中项 |
 | `reset` | 改为 `[]` | 改为 `nil` | 无条件清空 |
 
+**`selectAllVisibleTasks(orderedIDs:)` 的 `orderedIDs` 指当前列表已加载的全部任务 ID 数组（与行渲染传入 `TaskRowView` 的完整 `orderedIDs` 一致），不是仅屏幕内可见行；所有调用方一律传完整列表数组。**
+
 补充口径：
 
 - `orderedIDs` 始终是**当前列表已加载的完整有序任务 ID 数组**（不是屏幕可见的那几行），所以 `selectRange` 天然支持跨滚动位置的范围选择；周/月计划 `orderedIDs` 为 `periodPlan.items.map(\.id)`（不含展开的关联日行动子行，见 §4.5）。
 完整参考实现（已通过 `/tmp` 临时 SwiftPM 包 6 项单元测试实测全绿）：
 
+```swift
 import Foundation
 
 public struct TaskSelectionState: Equatable, Sendable {
@@ -265,14 +270,14 @@ public struct TaskSelectionState: Equatable, Sendable {
         anchorID = nil
     }
 }
-
+```
 
 - 手势优先级：**`shift` 优先于 `command`**（`Shift+⌘+点击` 视为范围选择）。`handleRowClick` 严格按 `if shift { range } else if command { toggle } else { single }` 分支。
 - `TaskSelectionState` 不读数据库、不持有 `TaskRecord`，只维护 ID 集合与锚点；业务侧的详情同步由 `PlannerStore` 负责。
 
 ### 4.3 修饰键获取：为什么以 `mouseDown` 时刻为准（实机实测）
 
-小样 `ModApp` 同时读取 `onTapGesture` 闭包内 `NSApp.currentEvent?.modifierFlags`（记为 `tapShift`/`tapCmd`）与本地 `.leftMouseDown` 监听器记录的 `ev.modifierFlags`（记为 `monShift`/`monCmd`），在 macOS 27.3 实测六种输入投递：
+小样 `ModApp` 同时读取 `onTapGesture` 闭包内 `NSApp.currentEvent?.modifierFlags`（记为 `tapShift`/`tapCmd`）与本地 `.leftMouseDown` 监听器记录的 `ev.modifierFlags`（记为 `monShift`/`monCmd`），在 macOS 27.3 解锁会话实测六种输入投递：
 
 | 投递方式（`modtest`） | `tapShift / tapCmd`（`onTapGesture` 的 `currentEvent`） | `monShift / monCmd`（`leftMouseDown` 监听器） |
 | --- | --- | --- |
@@ -281,44 +286,83 @@ public struct TaskSelectionState: Equatable, Sendable {
 | 鼠标 down/up 均设 `CGEvent.flags = maskCommand`（`flagscmd`） | `0 / 1` | `0 / 1` |
 | `flagsChanged` 按下左 Shift（keycode 56）→ 点击 → 松开 Shift（`keyshift`） | `1 / 0` | `1 / 0` |
 | `flagsChanged` 按下左 Command（keycode 55）→ 点击 → 松开 Command（`keycmd`） | `0 / 1` | `0 / 1` |
-| **按下 Shift → `mouseDown` → 提前松开 Shift → `mouseUp`**（`keyshift_earlyrelease`，真人快速 Shift 点击常见） | **`0 / 0`（修饰键丢失！）** | **`1 / 0`（正确保留按下鼠标时的 Shift）** |
+| 按下 Shift → `mouseDown` → 提前松开 Shift → `mouseUp`（`keyshift_earlyrelease`） | `0 / 0`（修饰键在 `mouseUp` 时已松开） | `1 / 0`（保留按下鼠标时的 Shift） |
 
-- 结论 1：真人做 Shift/⌘ 点击时可能在松开鼠标左键前一点点松开修饰键，此时 `onTapGesture`（在 `leftMouseUp` 阶段触发）里的 `NSApp.currentEvent` 是 `mouseUp` 事件，`tapShift`/`tapCmd` 会变成 `0`，导致 Shift 范围选被误判为普通单选。因此设计统一从 `leftMouseDown` 本地监听器记录的 flags 读取。
-- 结论 2：`CGEvent.flags` 直设与 `flagsChanged` 按键投递两种方式下，`leftMouseDown` 监听器都能正确读到修饰键（`monShift=1`/`monCmd=1`）。后续第二阶段 GUI 验收脚本可以直接用带 `CGEvent.flags` 的 `CGEvent` 点击测试 Shift/⌘ 多选，与真人 `flagsChanged` 行为一致。
-- 防残留规则：`RowClickModifierTracker` 同时记录 `leftMouseDown` 的 `timestamp`；`currentClickModifiers()` 要求当前事件 `timestamp` 与该 `mouseDown` 时间差在 `[-0.05, 2.0]` 秒内，超出窗口（包括不伴随真实鼠标 `leftMouseDown` 的 `AXPress` 调用）返回空修饰键集 `[]`，避免把上一次 Shift 点击的修饰键误套到后续程序化触发上。
-- `RowClickModifierTracker` 与右键桥 `RowContextBridge` 完整 Swift 代码（已用 `swiftc -swift-version 6 -typecheck` 验证严格并发与协议合规）：
+- 结论 1：真人做 Shift/⌘ 点击时可能在松开鼠标左键前提前松开修饰键，`onTapGesture` 在 `leftMouseUp` 阶段触发，`tapShift`/`tapCmd` 会变成 0，因此必须读取 `leftMouseDown` 时的修饰键 flags。
+- 结论 2：`CGEvent.flags` 直设与 `flagsChanged` 按键投递两种方式下，`leftMouseDown` 监听器都能正确读到修饰键（`monShift=1`/`monCmd=1`），第二阶段 GUI 脚本可直接用带 flags 的 `CGEvent`（`gui_driver` 已统一设置 `.mouseEventClickState = 1`）测试 Shift/⌘ 多选。
+
+修饰键取值时刻与凭据规则：**以 `leftMouseDown`（按下鼠标瞬间）的修饰键 flags 为准**——先按住 Shift 或 ⌘ 再点击、鼠标按下后提前松开修饰键仍按点击瞬间修饰键生效；鼠标已经按下后才临时按下 Shift 不算 Shift 点击（忽略点击后补按的修饰键）。`RowClickModifierTracker` 同时监听 `.leftMouseDown` 与 `.leftMouseUp`（本地 monitor，`addLocalMonitorForEvents` 不用全局 monitor，闭包末尾原样 `return event` 不吞事件）：`leftMouseDown` 时暂存 `pendingDownFlagsRaw` 与 `pendingDownTimestamp` 并使任何旧完成凭据失效；`leftMouseUp` 时（要求存在匹配的 down 暂存且 `up.timestamp >= pendingDownTimestamp`）生成完成凭据 `(completedTimestamp = up.timestamp, completedFlagsRaw = pendingDownFlagsRaw)` 并清空 down 暂存。`consumeClickModifiers()` 仅在 `NSApp.currentEvent?.type == .leftMouseUp` 且完成凭据存在、且 `abs(current.timestamp - completedTimestamp) <= 0.001` 时返回 flags，并在读取后立即清空凭据字段（一次物理点击最多消费一次）；此外完成凭据在生成时排入 `DispatchQueue.main.async` 同时间戳校验清理块：若本轮事件派发结束时（例如点击落在未触发行 tap 的空白/滚动条处）凭据仍未被消费，则在当前 runloop 回合末尾自动作废，因此后续对某行触发 `AXPress`（其 `currentEvent` 非本次 `leftMouseUp`）只会得到 `[]` 走纯单选，绝不继承残留 Shift/⌘。`startMonitoringIfNeeded()` 内部 `guard monitor == nil` 幂等，由 `TaskRowView` 的 `.onAppear` 调用（列表首屏渲染行时即启动监听），保证 App 冷启动后用户**第一次点击就是 Shift/⌘ 点击**也能被监听到。该凭据状态机依赖 AppKit `NSEvent` 实例与主 runloop，保留在桌面 `TaskRowView.swift` 私有类中，不新增第 17 个 Swift 测试名，由计划 G38（冷启动首次 Shift 点击 + 未触发 tap 点击后 `AXPress`）与 G21b（早松修饰键）用真实事件验收。
+
+修饰键凭据类与右键桥辅助类型完整代码（`TaskRowView.swift` 文件内 `private` 类型；其中 `RowContextBridge` 已在此前完整桌面 `swift build` 中编译通过，`RowClickModifierTracker` 改为下方凭据状态机版本）：
 
 ```swift
-// Sources/LoveLifeDesktop/TaskRowView.swift 文件末尾（private 类型，仅本文件使用；已用 swiftc -swift-version 6 typecheck 验证）
 @MainActor
 private final class RowClickModifierTracker {
     static let shared = RowClickModifierTracker()
 
-    private var lastFlagsRaw: UInt = 0
-    private var lastTimestamp: TimeInterval = 0
-    private var monitor: Any?
+    private var monitor: Any? = nil
+    private var pendingDownFlagsRaw: UInt = 0
+    private var pendingDownTimestamp: TimeInterval = 0
+    private var hasPendingDown = false
+    private var completedTimestamp: TimeInterval = -1
+    private var completedFlagsRaw: UInt = 0
+    private var hasCompletedReceipt = false
 
-    private init() {
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+    private init() {}
+
+    func startMonitoringIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    self?.record(event)
+                    self?.handleLocalEvent(event)
                 }
             }
             return event
         }
     }
 
-    private func record(_ event: NSEvent) {
-        lastFlagsRaw = event.modifierFlags.rawValue
-        lastTimestamp = event.timestamp
+    private func handleLocalEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            pendingDownFlagsRaw = event.modifierFlags.rawValue
+            pendingDownTimestamp = event.timestamp
+            hasPendingDown = true
+            invalidateCompletedReceipt()
+            return
+        }
+        guard event.type == .leftMouseUp, hasPendingDown else { return }
+        guard event.timestamp >= pendingDownTimestamp else {
+            hasPendingDown = false
+            invalidateCompletedReceipt()
+            return
+        }
+        hasPendingDown = false
+        completedTimestamp = event.timestamp
+        completedFlagsRaw = pendingDownFlagsRaw
+        hasCompletedReceipt = true
+        let stamp = completedTimestamp
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.hasCompletedReceipt, self.completedTimestamp == stamp else { return }
+                self.invalidateCompletedReceipt()
+            }
+        }
     }
 
-    func currentClickModifiers() -> NSEvent.ModifierFlags {
-        guard let current = NSApp.currentEvent else { return [] }
-        let delta = current.timestamp - lastTimestamp
-        guard delta >= -0.05, delta <= 2.0 else { return [] }
-        return NSEvent.ModifierFlags(rawValue: lastFlagsRaw)
+    private func invalidateCompletedReceipt() {
+        hasCompletedReceipt = false
+        completedTimestamp = -1
+        completedFlagsRaw = 0
+    }
+
+    func consumeClickModifiers() -> NSEvent.ModifierFlags {
+        guard let current = NSApp.currentEvent,
+              current.type == .leftMouseUp,
+              hasCompletedReceipt else { return [] }
+        let matched = abs(current.timestamp - completedTimestamp) <= 0.001
+        let flags = matched ? NSEvent.ModifierFlags(rawValue: completedFlagsRaw) : NSEvent.ModifierFlags()
+        invalidateCompletedReceipt()
+        return flags
     }
 }
 
@@ -380,108 +424,140 @@ private final class RowContextBridgeNSView: NSView {
 
 ### 4.4 行命中、高亮与周/月行细节
 
-- 删除 `TaskRowView.swift:81` 的 `.textSelection(.enabled)`：权衡是放弃在行标题上直接拖选复制一小段文字（任务标题本就可在右侧详情 `TextField` 编辑复制），换取单击标题、Shift 点标题、⌘ 点标题 **100% 稳定选中**（§3.2 实测 15/15 被吞的缺陷根因消除）。
-- 行背景高亮从 `store.selectedTaskID == task.id` 改为 `store.taskSelection.selectedIDs.contains(task.id)`，使单选与多选的所有选中行统一高亮（浅色 accent 背景，`.focused($isFocused)` 焦点环照旧保留）。右键未在选中集的行会先经 `handleRowRightClick` 同步进入 `selectedIDs` 并高亮。
-- 周/月 `DisclosureGroup`（`PeriodPlanView.swift:122-151`）：实测 `TaskRowView` 区域（含 `#id`）点击与右键不被 `DisclosureGroup` 拦截，只有展开箭头区域负责展开/收起，因此无需改 `PeriodTaskRow` 的 label 包装方式；`TaskRowView` 内部的修饰键点击与右键桥在 `DisclosureGroup` label 内同样生效（第二阶段 GUI 清单在 `DisclosureGroup` 上实测 Shift/⌘/右键确认）。
-
-行修饰与菜单完整代码基准（与 `ROW_HELPERS_SWIFT` 配套，已在 `/tmp` 完整桌面 `swift build` 通过）：
+- 删除 `TaskRowView.swift:81` 的 `.textSelection(.enabled)`：权衡是放弃在行标题上直接拖选复制一小段文字（任务标题可在详情 `TextField` 编辑复制），换取单击标题、Shift 点标题、⌘ 点标题稳定命中（§3.2 实测 15/15 被吞的根因消除）。
+- 行背景高亮从 `store.selectedTaskID == task.id` 改为 `store.taskSelection.selectedIDs.contains(task.id)`，只高亮**当前主列表行选中集合**；`openRelatedTaskDetail(id:)` 打开的详情若不在列表选中集中则不强行点亮行（符合关联跳转语义）。
+- `TaskRowView` 行修饰链与右键菜单完整代码（已含 `.onAppear` 启动幂等监听与 `consumeClickModifiers()`）：
 
 ```swift
-// TaskRowView.swift 中从行背景到 .contextMenu 结束的完整修饰链（已编译通过；标题删除 .textSelection(.enabled)，状态勾选/行内上下移禁用加 selectedIDs.count > 1，move 函数首行加 guard）
-        .background(store.taskSelection.selectedIDs.contains(task.id) ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
-        .contentShape(Rectangle())
-        .background(RowContextBridge(onRightClick: {
-            store.handleRowRightClick(id: task.id, orderedIDs: orderedIDs)
-        }))
-        .focusable()
-        .focused($isFocused)
-        .onTapGesture {
-            isFocused = true
-            let flags = RowClickModifierTracker.shared.currentClickModifiers()
-            let shift = flags.contains(.shift)
-            let command = flags.contains(.command)
-            Task {
-                await store.handleRowClick(
-                    id: task.id, orderedIDs: orderedIDs, shift: shift, command: command
-                )
-            }
+// TaskRowView.swift 中从行背景到 .contextMenu 结束的完整修饰链（贴入时保持与上下修饰一致的缩进）
+.background(store.taskSelection.selectedIDs.contains(task.id) ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+.contentShape(Rectangle())
+.background(RowContextBridge(onRightClick: {
+    store.handleRowRightClick(id: task.id, orderedIDs: orderedIDs)
+}))
+.focusable()
+.focused($isFocused)
+.onAppear {
+    RowClickModifierTracker.shared.startMonitoringIfNeeded()
+}
+.onTapGesture {
+    isFocused = true
+    let flags = RowClickModifierTracker.shared.consumeClickModifiers()
+    let shift = flags.contains(.shift)
+    let command = flags.contains(.command)
+    Task {
+        await store.handleRowClick(
+            id: task.id, orderedIDs: orderedIDs, shift: shift, command: command
+        )
+    }
+}
+.onKeyPress(phases: .down) { press in
+    guard isFocused else { return .ignored }
+    if press.key == KeyEquivalent("a"), press.modifiers.contains(.command) {
+        Task { await store.selectAllVisibleTasks(orderedIDs: orderedIDs) }
+        return .handled
+    }
+    if press.key == .escape, store.taskSelection.selectedIDs.count > 1 {
+        Task { await store.clearTaskSelection() }
+        return .handled
+    }
+    guard allowsEditing, !store.isBusy,
+          store.taskSelection.selectedIDs.count <= 1,
+          press.modifiers.contains(.command), let index else { return .ignored }
+    if press.key == .upArrow {
+        move(from: index, offset: -1)
+        return .handled
+    }
+    if press.key == .downArrow {
+        move(from: index, offset: 1)
+        return .handled
+    }
+    return .ignored
+}
+.contextMenu {
+    let targetIDs = store.contextDeleteTargetIDs(clickedRowID: task.id, orderedIDs: orderedIDs)
+    let isMultiSelecting = store.taskSelection.selectedIDs.count > 1
+    Button("查看详情") {
+        Task {
+            await store.handleRowClick(
+                id: task.id, orderedIDs: orderedIDs, shift: false, command: false
+            )
         }
-        .onKeyPress(phases: .down) { press in
-            guard isFocused else { return .ignored }
-            if press.key == KeyEquivalent("a"), press.modifiers.contains(.command) {
-                Task { await store.selectAllVisibleTasks(orderedIDs: orderedIDs) }
-                return .handled
-            }
-            if press.key == .escape, store.taskSelection.selectedIDs.count > 1 {
-                Task { await store.clearTaskSelection() }
-                return .handled
-            }
-            guard allowsEditing, !store.isBusy,
-                  store.taskSelection.selectedIDs.count <= 1,
-                  press.modifiers.contains(.command), let index else { return .ignored }
-            if press.key == .upArrow {
-                move(from: index, offset: -1)
-                return .handled
-            }
-            if press.key == .downArrow {
-                move(from: index, offset: 1)
-                return .handled
-            }
-            return .ignored
-        }
-        .contextMenu {
-            let targetIDs = store.contextDeleteTargetIDs(clickedRowID: task.id, orderedIDs: orderedIDs)
-            let isMultiSelecting = store.taskSelection.selectedIDs.count > 1
-            Button("查看详情") { Task { await store.selectTask(task.id) } }
-            Button("安排到日期…") { showingSchedule = true }.disabled(!allowsEditing || isMultiSelecting)
-            Button("移动到清单…") { showingLists = true }.disabled(!allowsEditing || isMultiSelecting)
-            Button("选择周目标…") { showingGoals = true }.disabled(!allowsEditing || isMultiSelecting)
-            if case .week = scope {
-                Button("移出本周清单") { removeFromPeriod(.week) }.disabled(!allowsEditing || isMultiSelecting)
-            }
-            if case .month = scope {
-                Button("移出本月清单") { removeFromPeriod(.month) }.disabled(!allowsEditing || isMultiSelecting)
-            }
-            Divider()
-            if task.status == .open {
-                Button("取消任务") { mutate { _ = try await $0.cancel(id: task.id) } }
-                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting)
-            } else {
-                Button("重新打开") { mutate { _ = try await $0.reopen(id: task.id) } }
-                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting)
-            }
-            if let index {
-                Button("上移") { move(from: index, offset: -1) }
-                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting || index == 0)
-                Button("下移") { move(from: index, offset: 1) }
-                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting || index == orderedIDs.count - 1)
-            }
-            Divider()
-            Button(
-                targetIDs.count > 1 ? "删除 \(targetIDs.count) 个任务…" : "删除任务…",
-                role: .destructive
-            ) {
-                store.requestDeleteConfirmation(ids: targetIDs)
-            }
-            .disabled(store.isBusy || !allowsEditing)
-            .help(allowsEditing ? "永久删除任务（删除前会自动在本机备份）" : "已归档清单为只读视图，请取消归档后再删除")
-        }
+    }
+    Button("安排到日期…") { showingSchedule = true }.disabled(!allowsEditing || isMultiSelecting)
+    Button("移动到清单…") { showingLists = true }.disabled(!allowsEditing || isMultiSelecting)
+    Button("选择周目标…") { showingGoals = true }.disabled(!allowsEditing || isMultiSelecting)
+    if case .week = scope {
+        Button("移出本周清单") { removeFromPeriod(.week) }.disabled(!allowsEditing || isMultiSelecting)
+    }
+    if case .month = scope {
+        Button("移出本月清单") { removeFromPeriod(.month) }.disabled(!allowsEditing || isMultiSelecting)
+    }
+    Divider()
+    if task.status == .open {
+        Button("取消任务") { mutate { _ = try await $0.cancel(id: task.id) } }
+            .disabled(store.isBusy || !allowsEditing || isMultiSelecting)
+    } else {
+        Button("重新打开") { mutate { _ = try await $0.reopen(id: task.id) } }
+            .disabled(store.isBusy || !allowsEditing || isMultiSelecting)
+    }
+    if let index {
+        Button("上移") { move(from: index, offset: -1) }
+            .disabled(store.isBusy || !allowsEditing || isMultiSelecting || index == 0)
+        Button("下移") { move(from: index, offset: 1) }
+            .disabled(store.isBusy || !allowsEditing || isMultiSelecting || index == orderedIDs.count - 1)
+    }
+    Divider()
+    Button(
+        allowsEditing
+            ? (targetIDs.count > 1 ? "删除 \(targetIDs.count) 个任务…" : "删除任务…")
+            : "删除任务…（已归档只读）",
+        role: .destructive
+    ) {
+        store.requestDeleteConfirmation(ids: targetIDs)
+    }
+    .disabled(store.isBusy || !allowsEditing)
+    .help(allowsEditing ? "永久删除任务（删除前自动生成整库备份）" : "已归档清单为只读视图，请取消归档后再删除")
+}
 ```
+
+- 行内其他小改动（不在上面修饰链代码块内的两处）：
+  1. 左侧状态勾选按钮的 `.disabled` 改为 `.disabled(store.isBusy || !allowsEditing || store.taskSelection.selectedIDs.count > 1)`；行内「上移」「下移」按钮 `.disabled` 同样各加 `|| store.taskSelection.selectedIDs.count > 1`（分别放在 `index == 0` / `index == orderedIDs.count - 1` 判断之外并列）。
+  2. `private func move(from index: Int, offset: Int)` 函数首行加 `guard store.taskSelection.selectedIDs.count <= 1 else { return }`。
+- 周/月 `DisclosureGroup`（`PeriodPlanView.swift:122-151`）：实测 `TaskRowView` 区域（含 `#id`）点击与右键不被 `DisclosureGroup` 拦截，只有展开箭头区域负责展开/收起，无需改 label 包装；`TaskRowView` 内部修饰键点击与右键桥在 label 内同样生效（G19 实测确认）。
 
 ### 4.5 右键菜单与目标规则
 
-- 所有主任务行（收集箱、清单、日、周、月）均复用 `TaskRowView`，因此右键删除一次实现即覆盖全部五类列表。
-- 右键选择规则（无歧义、两步一致）：
-  1. `rightMouseDown` 到达时，`RowContextBridge` 的本地监听器同步在主线程调用 `store.handleRowRightClick(id:orderedIDs:)`（监听器原样 `return event` 不拦截事件，保证 `.contextMenu` 正常弹出）。`handleRowRightClick` 内若该行不在 `taskSelection.selectedIDs` 中，立即 `taskSelection.selectSingle`（**改为只选中该行**）并同步把详情状态切到该行的加载态（`isInspectorPresented` 保持不变以免弹菜单时 Inspector 弹出挤动布局），异步补齐详情；若该行已在选中集合中则完全不动多选集合与锚点。
-  2. 菜单标题与点击动作**都调用同一个 `store.contextDeleteTargetIDs(clickedRowID: task.id, orderedIDs: orderedIDs)`**：若点击行在 `selectedIDs` 中则返回按 `orderedIDs` 排序的全部选中 ID（空结果兜底 `[clickedRowID]`），否则返回 `[clickedRowID]`。这样无论菜单构建先后如何，菜单文案的数量 N 与实际传入确认弹窗的 ID 列表永远一致。
-  3. 点击删除菜单项调用 `store.requestDeleteConfirmation(ids: targetIDs)` 冻结目标快照并弹一次确认框；不在菜单动作里直接写库。
-- 右键菜单原有项与删除项分组：保留 `查看详情`、排期/清单/周目标归属项、`Divider`、`取消任务`/`重新打开`、`上移`/`下移`；在**末尾再增加一个独立 `Divider()` + destructive `删除任务…`**，与「取消任务」在视觉分组与语义上清晰分离（`role: .destructive` 呈现系统破坏性红色样式）。
-- 周/月展开的「关联日行动」行（`PeriodPlanView.swift:130-145`）不是 `TaskRowView`：
+- 所有主任务行（收集箱、清单、日、周、月）复用 `TaskRowView`，右键删除一次实现即覆盖全部五类列表。
+- 右键行为（两步一致、无歧义）：
+  1. `rightMouseDown` 到达时，`RowContextBridge` 本地监听器同步在主线程调用 `store.handleRowRightClick(id:orderedIDs:)`（原样 `return event` 不吞事件）。`handleRowRightClick` 若发现该行不在 `taskSelection.selectedIDs` 中，立即 `taskSelection.selectSingle`（改为只选中该行），同步置 `isLoadingDetail = true` 并清空 `selectedTaskDetail` 以准备加载该行详情，但不改变 `isInspectorPresented`（避免菜单弹出时 Inspector 开关挤动布局），异步跑 `performDetailLoad`；若该行已在选中集合中则完全不动多选与锚点。
+  2. 菜单标题与点击动作**都调用同一个 `store.contextDeleteTargetIDs(clickedRowID:orderedIDs:)`**：点击行在选中集内时返回 `batchDeleteTargetIDs`（非空时），否则返回 `[clickedRowID]`；因此菜单文案的数量 N 与实际提交给 `requestDeleteConfirmation(ids:)` 的数组永远一致（多选摘要面板也复用同一个 `batchDeleteTargetIDs`）。
+  3. 点击删除菜单项调用 `store.requestDeleteConfirmation(ids: targetIDs)` 冻结目标快照并弹一次窗口根确认框，不在菜单动作里直接写库。
+- 菜单分组：保留原有非删除项、`Divider`、「取消任务/重新打开」与「上移/下移」；末尾再加独立 `Divider()` 与 `role: .destructive` 删除项，与「取消任务」清晰分组区分。
+  - `allowsEditing == true`（非归档视图）：删除项标题按目标数 `n` 为 `删除 n 个任务…`（`n > 1`）或 `删除任务…`（`n == 1`）。
+  - `allowsEditing == false`（已归档清单只读视图）：删除项禁用（`store.isBusy || !allowsEditing`），菜单项标题固定为可见文案 **`删除任务…（已归档只读）`**（不只依赖 tooltip），`.help` 辅助说明「已归档清单为只读视图，请取消归档后再删除」。G16 直接查找字符串 `删除任务…（已归档只读）` 并断言禁用。
+  - 多选（`count > 1`）时原有「安排到日期…」「移动到清单…」「选择周目标…」「移出本周/月清单」「取消任务/重新打开」「上移/下移」全部禁用，仅「查看详情」（点击后 `handleRowClick(..., shift: false, command: false)` 收敛为只单选该行）与批量删除项可用。
+- 周/月展开的「关联日行动」行（`PeriodPlanView` `PeriodTaskRow`）：
 
 ```swift
-// Sources/LoveLifeDesktop/PeriodPlanView.swift 的 PeriodTaskRow 内 ForEach(actions) 的 Button(...).buttonStyle(.plain) 之后追加：
+// Sources/LoveLifeDesktop/PeriodPlanView.swift 的 PeriodTaskRow 内 ForEach(actions) 单项完整替换代码：
+// （关联行动按钮正文点击与右键「查看详情」都走 openRelatedTaskDetail；右键「删除任务…」锁定该行单条快照）
+Button {
+    Task { await store.openRelatedTaskDetail(id: action.id) }
+} label: {
+    HStack {
+        Image(systemName: action.status == .completed ? "checkmark.circle.fill" : "circle")
+        Text(action.title)
+        Text(DesktopDate.schedule(start: action.scheduledStart, end: action.scheduledEnd))
+            .foregroundStyle(.secondary)
+        Spacer()
+    }
+    .font(.callout)
+    .contentShape(Rectangle())
+}
+.buttonStyle(.plain)
 .contextMenu {
-    Button("查看详情") { Task { await store.selectTask(action.id) } }
+    Button("查看详情") { Task { await store.openRelatedTaskDetail(id: action.id) } }
     Divider()
     Button("删除任务…", role: .destructive) {
         store.requestDeleteConfirmation(ids: [action.id])
@@ -490,54 +566,53 @@ private final class RowContextBridgeNSView: NSView {
 }
 ```
 
-
-  明确规则：关联日行动展开行**不参与外层多选锚点与 `orderedIDs`**（避免跨层级混入 Shift 范围），它的右键只提供 `查看详情` 与单条 `删除任务…`（固定文案 `删除任务…`、单条弹窗、禁用条件 `store.isBusy`）。点击关联行动正文仍执行原有 `selectTask(action.id)` 不变。周/月计划视图不是归档只读视图，因此无需只读禁用参数。
+  规则：关联日行动展开行不参与外层多选锚点与 `orderedIDs`（避免跨层级混入 Shift 范围）。它的按钮正文点击与右键「查看详情」都调用 `store.openRelatedTaskDetail(id: action.id)`（0 行高亮展示该关联行动详情，后续 `⌘R` 不误清详情）；右键删除固定为单条文案 `删除任务…`、调用 `requestDeleteConfirmation(ids: [action.id])`、禁用条件 `store.isBusy`。周/月计划视图不是归档只读视图，故删除项无需只读禁用参数。
 
 ### 4.6 `⌘A` 与 `Esc` 键盘规则
 
 键盘快捷键统一口径（避免文字框内 `⌘A`/`Esc` 被劫持，且让 `InboxView`/`ListTasksView`/`DayPlanView` 零改动）：
 
-- **只在行级 `TaskRowView` 的 `.onKeyPress(phases: .down)` 处理 `⌘A` 与 `Esc`**（与既有 `⌘↑`/`⌘↓` 合并在同一个 handler 内，见 `TASK_ROW_BODY_SWIFT`）：handler 首行 `guard isFocused else { return .ignored }`，而 `.onTapGesture` 首先设置 `isFocused = true` 且行本身带 `.focusable().focused($isFocused)`，因此用户点击任一行后该行即持有键盘焦点，`⌘A` 全选该行所在列表的 `orderedIDs`、`Esc`（仅 `selectedIDs.count > 1`）清空多选。
-- **文本输入框绝不触发**：顶部添加 `TextField`、复盘多行 `ReviewEditorView`、`TaskDetailView` 的标题/备注/子任务输入框聚焦时焦点都不在任务行上（行的 `isFocused == false`），行 `onKeyPress` 直接返回 `.ignored`，`⌘A` 全选文本与 `Esc` 取消文本编辑完全归系统/文本控件处理。
-- **单选/无多选时 `Esc` 不拦截**：`if press.key == .escape, store.taskSelection.selectedIDs.count > 1` 条件不满足时继续向下走并返回 `.ignored`，保留 `TaskDetailView.onExitCommand`（未保存草稿还原 / 关闭详情）与系统行为；确认弹窗打开时 Esc 由弹窗自身消费（基线实机已验证 Esc 只关弹窗不关 Inspector，改挂窗口根后距离详情 `.onExitCommand` 更远，并在 GUI 清单复验）。
-- **切视图与工具栏点击后**：切侧栏由 `select(_:)` 清空多选；点击工具栏按钮焦点移到工具栏时行 `isFocused` 变 false，此时按 `⌘A` 需先点击列表任一行（符合 macOS 列表作用域 `⌘A` 预期，不做全局菜单 `⌘A` 以免抢文本全选）。因此 `InboxView.swift`、`ListTasksView.swift`、`DayPlanView.swift` 经核对既有 `TaskRowView` 传参（`task`、`orderedIDs`、`allowsEditing`、`scope`）已完全足够，**零改动并列入只读禁改**。
+- **只在行级 `TaskRowView` 的 `.onKeyPress(phases: .down)` 处理 `⌘A` 与 `Esc`**（与既有 `⌘↑`/`⌘↓` 合并在同一个 handler 内，见下方行修饰链完整代码块）：handler 首行 `guard isFocused else { return .ignored }`，而 `.onTapGesture` 首先设置 `isFocused = true` 且行本身带 `.focusable().focused($isFocused)`，因此用户点击任一行后该行即持有键盘焦点，`⌘A` 全选该行所在列表的完整 `orderedIDs`。- **文本输入框绝不触发**：顶部添加 `TextField`、复盘多行 `ReviewEditorView`、`TaskDetailView` 的标题/备注/子任务输入框聚焦时焦点都不在任务行上（行的 `isFocused == false`），行 `onKeyPress` 直接返回 `.ignored`，`⌘A` 全选文本完全归系统/文本控件处理。
+- **Esc 子树机制精确口径**：行聚焦且 `selectedIDs.count <= 1` 时 `Esc` 返回 `.ignored` 不被行消费，也**不承诺跨子树触发 Inspector 详情面板的 `.onExitCommand`**（主区行列表与 `.inspector` 是兄弟子树，行上的键盘事件冒泡不会跨进 Inspector 子树）；只有键盘焦点位于详情内部控件时才走详情自身的 `.onExitCommand`（详情内未保存草稿还原或关闭详情）。多选 >1 时行聚焦按 `Esc` 清空多选（调 `clearTaskSelection`）并返回 `.handled`。删除确认弹窗打开时由弹窗自身消费 `Esc` 关闭弹窗（按 `.cancel` 按钮/系统 dismiss 语义执行 `cancelPendingDelete` 清理弹窗 UI 状态，不写库）。
 
 ### 4.7 多选与既有交互兼容矩阵
 
-`isMultiSelecting` 定义为 `store.taskSelection.selectedIDs.count > 1`；视图只读 `isReadOnly` 在行上由既有 `allowsEditing`（`ListTasksView` 传 `!isArchived`）表达，在详情与多选摘要上由 `store.isCurrentSelectionReadOnly`（详情自身 `isReadOnly` 计算属性相同口径）表达。
+`isMultiSelecting` 为 `store.taskSelection.selectedIDs.count > 1`；视图只读在行上由 `allowsEditing`（`ListTasksView` 传 `!isArchived`）表达，在详情与多选摘要上由 `store.isCurrentSelectionReadOnly`（与详情 `isReadOnly` 同口径）表达。
 
 | 交互 | 无多选或单选（`count <= 1`） | 多选（`count > 1`） | 归档只读视图（`allowsEditing == false` / `isReadOnly == true`） |
 | --- | --- | --- | --- |
-| 单击行 / 标题 | 单选该行并加载详情 | 单击（无修饰键）改为单选该行并加载详情 | 允许选中与查看只读详情（既有行为不变） |
-| Shift + 点击 | 锚点有效则范围选择并展示多选摘要；无锚点退化为单选 | 围绕原锚点伸缩闭区间（锚点不变） | 允许范围选择以查看摘要，但摘要内删除禁用 |
-| ⌘ + 点击 | 切换该行选中（取消最后 1 项时清空详情） | 切换单项选中；若结果剩 1 项加载该项详情、0 项清空详情并收起 Inspector | 允许切换选中查看摘要，但删除禁用 |
-| `⌘A`（行聚焦） | 选中当前列表 `orderedIDs` 全部任务 | 重选当前列表全部任务（幂等） | 允许全选查看摘要，但删除禁用；绝不跨全库 |
-| `Esc`（行聚焦） | 不消费（走详情草稿还原/关闭原有逻辑） | 清空多选并清空详情选中态（`clearTaskSelection`），返回 `.handled` | 同左（清空选择本身允许） |
-| 行左侧状态勾选按钮 | 原有 `complete`/`reopen` 行为 | **禁用**（`.disabled` 含 `isMultiSelecting`） | 禁用（原有规则不变） |
-| 行内上移/下移按钮与 `⌘↑`/`⌘↓` | 原有重排逻辑 | **按钮禁用、快捷键忽略、`move` 函数 guard 兜底** | 禁用/忽略（原有规则不变） |
-| 右键「查看详情」 | 单选该行并打开详情（`selectTask(task.id)` 会同步 `taskSelection` 为 `[task.id]`） | **可用**，执行后收敛为只单选该行为 1 项 | 可用（查看只读详情） |
-| 右键「安排到日期…」「移动到清单…」「选择周目标…」「移出本周/月清单」 | 原有行为 | **全部禁用**（本工单聚焦删除，不做批量改期/移动） | 禁用（原有 `!allowsEditing` 规则不变） |
-| 右键「取消任务」/「重新打开」 | 原有行为 | **禁用**（避免多选下误把整批标记取消，与永久删除职责区分） | 禁用（原有规则不变） |
-| 右键「删除任务… / 删除 N 个任务…」 | 目标为该行 `[task.id]`，弹确认 | 目标为整个选中集合（按 `orderedIDs` 排序），弹一次确认，显示数量 N | **禁用**（`store.isBusy || !allowsEditing`），`.help` 提示「已归档清单为只读视图，请取消归档后再删除」 |
-| 详情 / 多选摘要删除按钮 | 详情对当前任务单条请求；摘要 `count <= 1` 不渲染 | 摘要显示「删除 N 个任务…」，目标为 `currentOrderedIDs` 过滤后的选中集（空则回退排序后的全部选中 ID）并弹确认 | **禁用**并就近显示只读原因文案 |
-| 侧栏 `select(_:)` 切视图 | 切换列表 | **重置多选 `taskSelection.reset()`**；若有未确认弹窗先 `cancelPendingDelete()` 取消弹窗（防止跨视图确认） | 同左 |
-| `⌘R` / 自动刷新 `refresh()` | 保留仍存在的选中与详情并原位更新详情数据 | 成功加载后 `prune(keeping:)` 修剪已不存在于当前列表的选中 ID 与失效锚点；若多选收缩到 `<=1` 按 §5.5 `refresh` 规则同步详情态（不主动重新弹出已关闭的 Inspector） | 同左；`⌘R` 在确认弹窗开着时即使触发 `refresh`，也因 `pendingDeleteItems` 快照独立而**不改变弹窗目标**（若因此变成归档只读，`confirmPendingDelete` 会明确报错不执行，绝不静默吞） |
+| 单击行 / 标题 | 单选该行并加载详情（`handleRowClick` 无修饰键） | 单击改为单选该行并加载详情 | 允许选中与查看只读详情（既有行为） |
+| Shift + 点击 | `anchorID` 有效则范围选择并显示摘要；无锚点退化单选 | 围绕原锚点伸缩闭区间（锚点不变） | 允许范围选择查看摘要，摘要内删除禁用并显示只读原因 |
+| ⌘ + 点击 | 切换该行选中（取消最后 1 项时清空详情并关闭 Inspector） | 切换单项；若剩 1 项加载该项详情、0 项清空详情并关闭 Inspector | 允许切换查看摘要，删除禁用 |
+| `⌘A`（行聚焦） | 选中当前列表完整 `orderedIDs` | 重选当前列表完整 `orderedIDs`（幂等） | 允许全选查看摘要，删除禁用；绝不跨全库 |
+| `Esc`（行聚焦） | `selectedIDs.count <= 1` 时行返回 `.ignored` 不消费（不跨子树触发详情 `.onExitCommand`） | 清多选并清详情选中态（`clearTaskSelection`），返回 `.handled` | 多选时同左（清空选择本身允许） |
+| 行左侧状态勾选按钮 | 原有 `complete`/`reopen` 行为 | **禁用** | 禁用（原有规则） |
+| 行内上移/下移与 `⌘↑`/`⌘↓` | 原有重排逻辑 | **按钮禁用、快捷键忽略、`move` guard 兜底** | 禁用/忽略（原有规则） |
+| 右键「查看详情」 | 单选该行并加载详情（`handleRowClick(..., shift: false, command: false)`） | **可用**，执行后收敛为只单选该行 1 项 | 可用（查看只读详情） |
+| 右键改期/移动/周目标/移出周月/取消重开/上下移 | 原有行为（只读时按 `allowsEditing` 禁用） | **全部禁用**（本工单聚焦删除，不批量改期/移动/重排/改状态） | 禁用 |
+| 右键删除菜单项 | 目标 `[task.id]`，标题 `删除任务…`，点击调 `requestDeleteConfirmation` | 目标 `batchDeleteTargetIDs`，标题 `删除 N 个任务…`，弹一次确认 | **禁用**，标题固定 `删除任务…（已归档只读）` |
+| 详情 / 多选摘要删除按钮 | 详情对当前 `task.id` 调 `requestDeleteConfirmation(ids: [task.id])`；摘要只在 `count > 1` 出现 | 摘要标题 `删除 \(store.batchDeleteTargetIDs.count) 个任务…`，点击传 `store.batchDeleteTargetIDs` | **禁用**并就近显示只读原因文案 |
+| 详情内关联行动/子任务按钮、周/月关联行动按钮与右键「查看详情」 | 调 `openRelatedTaskDetail(id:)`：`taskSelection.reset()` 清空行选中并展示目标详情；后续 `⌘R`/激活刷新不清除详情（G36） | 从多选摘要切去关联详情前摘要先退出（因 `taskSelection.reset()`） | 只读详情内跳转查看关联详情允许（查看行为） |
+| 侧栏 `select(_:)` 切视图 | 同左 | **在第一个 `await` 前先 `cancelPendingDelete()` 关闭并清理弹窗**；保留 `navigationGeneration` 代际守卫，`saveDirtyReviewIfNeeded()` 失败则停留原视图（弹窗已关闭）；保存成功后同步原子清空 `taskSelection`、`selectedTaskID`、`selectedTaskDetail`、`isLoadingDetail` 并关闭 Inspector，再切 `selection` 并 `refresh()` | 同左（G32/G28 核对） |
+| `⌘R` / 自动刷新 `refresh()`（返回 `Bool`） | 刷新当前视图数据；`selectedTaskID` 对应详情任务若 `notFound` 才按 `wasNotFound` 分支清空详情并关闭 Inspector；其余详情（含关联跳转详情）保留 | 只修剪 `taskSelection`（移除当前列表不存在的 ID）；修剪前 `previousCount > 1` 且修剪后剩 1 项时显式加载该唯一剩余项详情（G37）；多选仍 >1 时显示摘要但**不强行改 `isInspectorPresented`** | 同左；弹窗开着按 `⌘R` 不清除弹窗或已捕获快照（G04） |
+| 备份恢复（`ProtectionMenuView`） | 恢复确认弹窗展示期间删除入口亦受 `isBusy` 等约束 | 恢复成功后、刷新前调 `resetAfterBackupRestore()` 清空多选/弹窗/旧详情并关闭 Inspector（与 `⌘R` 语义完全不同，G39） | 菜单与确认按钮在 `isBusy` 或删除弹窗展示时禁用；守卫失败显示可见 `notice` |
 
 ### 4.8 归档只读统一规则（与 #20 §6.4 一致）
 
-- `isReadOnly`（详情与 `PlannerStore.isCurrentSelectionReadOnly`）定义为：`if case .list(let id) = store.selection { return store.collection(id: id)?.archived ?? false }` 否则 `false`。
-- 在已归档清单视图内：行右键删除菜单项禁用（`allowsEditing == false`）、详情删除按钮禁用、多选摘要删除按钮禁用，三处均给出就近原因说明（`已归档清单为只读视图，请取消归档后再删除` 或详情/摘要的就近红橙文案「当前为已归档清单只读视图，不能永久删除；请先在上方取消归档。」）。
-- 归档清单所属任务若出现在其他非只读视图（例如收集了未归档日计划或含历史排期的周/月视图、收集箱——凡 `selection` 不是已归档 `.list` 的视图），允许删除，与其所属清单是否归档无关。理由：#20 §6.4 确立的是**视图级**只读而非实体级禁删，保持人工操作与既有心智一致，并在详情/弹窗文案中明示不可恢复与自动备份。
-
+- `isReadOnly`（详情与 `PlannerStore.isCurrentSelectionReadOnly`）定义为：`if case .list(let id) = store.selection { return store.collection(id: id)?.archived ?? false }`，否则 `false`。
+- 在已归档清单视图内：行右键删除菜单项禁用且标题直接显示 `删除任务…（已归档只读）`（菜单文案可见原因）、详情删除按钮禁用、多选摘要删除按钮禁用；详情与摘要的就近说明精确显示 `当前为已归档清单只读视图，不能永久删除；请先在上方取消归档。`。
+- 归档清单所属任务若出现在其他非只读视图（如某天的日计划、周/月非归档清单视图），按该非只读视图规则允许删除（G17 实测），延续 #20 §6.4 的视图级口径。
 
 ## 5. 桌面详情容器、多选摘要与统一确认弹窗
 
 ### 5.1 `TaskDetailView` 根容器与删除入口（修复 H0、B、A2/A3）
 
-- 选定方案：根容器由 `ScrollView` 改为 `List`（`.listStyle(.plain)`），保留每个原有圆角卡片 `section(...)` 的视觉结构（`.padding(12)`、`.background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 10))`），行级隐藏分隔线、透明背景、统一 `listRowInsets`。
-- 备选方案：`Form` `.formStyle(.grouped)`（小样模式 7 也通过）或继续保留 `ScrollView` 仅调按钮样式（小样模式 4/5 证明真实点击仍全为 0，排除）。
-- 取舍理由：`List` 在 macOS 27.3 实机模式下 AX 中心真实鼠标点击对按钮与输入框 100% 可靠（模式 6），而 `.listStyle(.plain)` 加透明行背景最接近原卡片视觉；`listRowInsets` 初值取 `EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)`（相邻行上下各 8pt 形成约 16pt 间距，接近原 `spacing: 18`），第二阶段在隔离库截图核对视觉间距，如需微调只允许在这几个 insets 数值内调整并记录实测偏差。
-- 同时删除 `@State private var showingDeleteConfirmation`、底部 `deleteSection` 以及详情内的 `.confirmationDialog`，不再有任何详情私有确认弹窗状态。
+- 选定方案：根容器由 `ScrollView` 改为 `List`（`.listStyle(.plain)` + `.scrollContentBackground(.hidden)`），保留圆角卡片 `section(...)` 视觉（`.padding(12)`、`.quaternary.opacity(0.22)` 圆角背景），行级隐藏分隔线、透明行背景与显式 `listRowInsets`。
+- 备选方案：`Form` `.formStyle(.grouped)`（小样模式 7 也过，但卡片定制不如 `List` 直接）或保留 `ScrollView` 只改按钮样式（小样模式 4/5 实测真实点击仍为 0，排除）。
+- 取舍与微调口径：`listRowInsets` 初值 `EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)`（上下各 8 形成约 16pt 间距，接近原 `spacing: 18`）；实现后可在白名单内按隔离库截图微调这几个 insets 数值，并在实施计划/设计偏差记录中同步记录微调后的数值，不改视觉语义。`.scrollContentBackground(.hidden)` 在 `TaskDetailView` 与 `TaskSelectionSummaryView` 两处 `List` 上都加，避免列表自带底色盖住圆角卡片。
+- 删除 `@State private var showingDeleteConfirmation`、底部 `deleteSection` 和详情内 `.confirmationDialog`；同时把详情内关联日行动与子任务跳转按钮改调 `openRelatedTaskDetail(id:)`（精确替换见本节第二个代码块）。
+
+`TaskDetailView` 完整 `body`、`statusSection`/`deleteReasonText`（完整 `body` 中关联行按原文保留，另见紧随其后的两处关联跳转按钮精确替换行）：
 
 ```swift
 // Sources/LoveLifeDesktop/TaskDetailView.swift（以下完整 body 与 statusSection/deleteReasonText 均已在仓库外完整 swift build 中编译链接通过；类内成员缩进按文件统一为 4 空格）
@@ -562,6 +637,7 @@ private final class RowContextBridgeNSView: NSView {
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .frame(minWidth: 320)
         .navigationTitle("任务详情")
         .onAppear(perform: resetDrafts)
@@ -629,49 +705,48 @@ private final class RowContextBridgeNSView: NSView {
         if store.isBusy || store.isLoadingDetail {
             return "正在处理其他操作或读取任务详情，请稍候再试。"
         }
-        return "永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动在本机备份。"
+        return "永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动生成整库备份（恢复为整库回滚）。"
     }
 ```
 
-- `isReadOnly` 计算属性保持 `TaskDetailView.swift:320-323` 原样（视图级口径）。
+```swift
+// Sources/LoveLifeDesktop/TaskDetailView.swift 内两处关联任务跳转按钮的精确替换：
+// 1) relationSection 中 Button(action.title) 那一行（原：Task { await store.selectTask(action.id) }）：
+Button(action.title) { Task { await store.openRelatedTaskDetail(id: action.id) } }
+    .buttonStyle(.link)
+
+// 2) subtasksSection 中子任务标题 Button(subtask.title) 那一行：
+Button(subtask.title) { Task { await store.openRelatedTaskDetail(id: subtask.id) } }.buttonStyle(.plain)
+```
+
+- `isReadOnly` 计算属性保持基线 `TaskDetailView.swift:320-323` 原样（视图级口径）。
 
 ### 5.2 新建 `TaskSelectionSummaryView`
 
-- 文件：`Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift`，声明 `struct TaskSelectionSummaryView: View`（internal），`@Environment(PlannerStore.self) private var store`。
-- 容器与视觉：根用 `List` `.listStyle(.plain)`（与详情容器同为实测鼠标交互可靠的容器），卡片 section 复用与详情一致的圆角样式；不使用 `ScrollView`。
-- 精确内容与行为：
-  1. 顶部摘要卡片：`Text("已选中 \(count) 项任务").font(.title3.bold())`（`count` 取 `store.taskSelection.selectedIDs.count`，保证 AX 静态文本值精确为「已选中 N 项任务」）。
-  2. 选中项预览（只读，不可编辑标题/备注）：`orderedSelection = store.currentOrderedIDs.filter { store.taskSelection.selectedIDs.contains($0) }`（若因外部变化为空而集合非空则回退 `Array(store.taskSelection.selectedIDs).sorted()`）；对 `Array(orderedSelection.prefix(10))` 逐行显示 `Text("\(store.displayTitle(for: id))  #\(id)")`（只读文本）；当 `count > 10` 追加 `Text("… 以及另外 \(count - 10) 项").font(.caption).foregroundStyle(.secondary)`。
-  3. 批量操作卡片：标题 `批量操作`；按钮 `Button("删除 \(count) 个任务…", role: .destructive)`，`.accessibilityLabel("删除 \(count) 个任务…")`，`.disabled(store.isBusy || store.isCurrentSelectionReadOnly)`；动作调用 `store.requestDeleteConfirmation(ids: orderedSelection.isEmpty ? Array(store.taskSelection.selectedIDs).sorted() : orderedSelection)`（目标按当前列表顺序排列，点击瞬间冻结快照）。
-  4. 删除按钮下方就近说明文本与详情**同一规则同一文案**：`isReadOnly`（取 `store.isCurrentSelectionReadOnly`）时显示 `当前为已归档清单只读视图，不能永久删除；请先在上方取消归档。`；`store.isBusy || store.isLoadingDetail` 时显示 `正在处理其他操作或读取任务详情，请稍候再试。`；否则显示 `永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动在本机备份。`；若 `store.errorMessage != nil` 同样就近显示红字错误。
-  5. 次级按钮 `Button("取消多选") { Task { await store.clearTaskSelection() } }`（`.disabled(store.isBusy)`）。
-- 本视图**不渲染** `TaskDetailView` 的任何标题/备注/状态可编辑控件，**不挂** `.confirmationDialog`（确认弹窗全局唯一，挂在 `PlannerView` 窗口根）。
+- 文件 `Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift`（internal `struct TaskSelectionSummaryView: View`），容器用 `List` `.listStyle(.plain)` + `.scrollContentBackground(.hidden)` 与卡片行修饰（与详情同一套已验证可点的容器参数）。
+- 单一目标来源：定义 `private var targetIDs: [Int64] { store.batchDeleteTargetIDs }` 与 `count = targetIDs.count`。标题 `已选中 N 项任务`、前 10 项预览与 `… 以及另外 X 项`、批量按钮标题 `删除 N 个任务…` 中的 `N` 和按钮动作 `store.requestDeleteConfirmation(ids: targetIDs)` **全部来自同一个 `targetIDs`**（即 `store.batchDeleteTargetIDs`），杜绝按钮数量与提交数组瞬态不一致。
+- 删除按钮 `.disabled(store.isBusy || isReadOnly || targetIDs.isEmpty)`，`isReadOnly` 取 `store.isCurrentSelectionReadOnly`；按钮下方就近说明复用与详情完全相同的 `deleteReasonText` 三条文案并就近显示 `store.errorMessage` 红字；次级按钮 `取消多选` 调 `clearTaskSelection()`。
+- 本视图不显示单任务标题/备注可编辑表单，**不挂** `.confirmationDialog`（确认弹窗全局唯一挂在 `PlannerView` 窗口根）。
 
-`TaskSelectionSummaryView.swift` 完整代码基准（已通过完整桌面 `swift build`）：
+`TaskSelectionSummaryView.swift` 完整文件代码：
 
 ```swift
-// Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift（新建完整文件，已编译通过）
+// Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift（新建完整文件）
 import SwiftUI
 
 struct TaskSelectionSummaryView: View {
     @Environment(PlannerStore.self) private var store
 
-    private var count: Int { store.taskSelection.selectedIDs.count }
+    private var targetIDs: [Int64] { store.batchDeleteTargetIDs }
+    private var count: Int { targetIDs.count }
     private var isReadOnly: Bool { store.isCurrentSelectionReadOnly }
-    private var orderedSelection: [Int64] {
-        let ordered = store.currentOrderedIDs.filter { store.taskSelection.selectedIDs.contains($0) }
-        if ordered.isEmpty, !store.taskSelection.selectedIDs.isEmpty {
-            return store.taskSelection.selectedIDs.sorted()
-        }
-        return ordered
-    }
 
     var body: some View {
         List {
             Group {
                 card("选中摘要") {
                     Text("已选中 \(count) 项任务").font(.title3.bold())
-                    ForEach(Array(orderedSelection.prefix(10)), id: \.self) { id in
+                    ForEach(Array(targetIDs.prefix(10)), id: \.self) { id in
                         Text("\(store.displayTitle(for: id))  #\(id)")
                             .font(.callout)
                             .lineLimit(1)
@@ -684,12 +759,9 @@ struct TaskSelectionSummaryView: View {
                 }
                 card("批量操作") {
                     Button("删除 \(count) 个任务…", role: .destructive) {
-                        let targets = orderedSelection.isEmpty
-                            ? store.taskSelection.selectedIDs.sorted()
-                            : orderedSelection
-                        store.requestDeleteConfirmation(ids: targets)
+                        store.requestDeleteConfirmation(ids: targetIDs)
                     }
-                    .disabled(store.isBusy || isReadOnly || count == 0)
+                    .disabled(store.isBusy || isReadOnly || targetIDs.isEmpty)
                     .accessibilityLabel("删除 \(count) 个任务…")
                     Text(deleteReasonText).font(.caption).foregroundStyle(.secondary)
                     Button("取消多选") { Task { await store.clearTaskSelection() } }
@@ -704,6 +776,7 @@ struct TaskSelectionSummaryView: View {
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .frame(minWidth: 320)
         .navigationTitle("多选任务")
     }
@@ -715,7 +788,7 @@ struct TaskSelectionSummaryView: View {
         if store.isBusy || store.isLoadingDetail {
             return "正在处理其他操作或读取任务详情，请稍候再试。"
         }
-        return "永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动在本机备份。"
+        return "永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动生成整库备份（恢复为整库回滚）。"
     }
 
     private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -767,9 +840,9 @@ inspectorContent
 }
 ```
 
-- 判断顺序保证：`count > 1` 永远优先显示摘要（不会残留单任务详情）；`selectTask` 加载中显示 `ProgressView`；只有 `selectedTaskDetail?.task.id == selectedTaskID` 才显示 `TaskDetailView`（从结构上杜绝「详情显示 A 但用户以为选中 B」）；同 ID 详情尚未就绪或失败时显示带任务 ID 的重试视图而非永远转圈。
+判断顺序保证：`taskSelection.selectedIDs.count > 1` 永远优先显示摘要；`isLoadingDetail` 时显示进度占位；只有 `selectedTaskDetail?.task.id == selectedTaskID`（且详情非 nil）时才显示 `TaskDetailView`；`selectedTaskID` 非空但详情未就绪/加载失败时显示带任务 ID 的「任务详情未加载」与「重新读取详情」按钮；其余显示「未选择任务」空态。普通 `refresh()` 因 `selectedTaskDetail` 更新会原位刷新当前详情，而 `openRelatedTaskDetail` 打开的详情 `selectedTaskID` 与 `detail.task.id` 相等，不会被 `taskSelection` 为空影响。
 
-工具栏按钮同步兼容多选（`PlannerView.swift:44-55` 替换）：
+工具栏「显示详情/隐藏详情」按钮替换代码：
 
 ```swift
 // Sources/LoveLifeDesktop/PlannerView.swift 工具栏「显示详情/隐藏详情」按钮内容调整为：
@@ -789,7 +862,20 @@ Button(store.isInspectorPresented ? "隐藏详情" : "显示详情", systemImage
 .disabled(!store.isInspectorPresented && store.selectedTaskID == nil && store.taskSelection.selectedIDs.isEmpty && firstVisibleTaskID == nil)
 ```
 
-### 5.4 窗口根唯一 `.confirmationDialog`（快照锁定、禁止静默早退）
+同时把 `PlannerView.swift` 中三处调用 `store.refresh()` 的刷新失败按钮文字由 `重试` 改为 **`重新读取`**（动作仍为 `Task { await store.refresh() }`）：
+
+```swift
+// 原（在 PlannerView.swift 中共 3 处，分别位于 isShowingStaleData 横幅、errorMessage 横幅与无缓存失败 ContentUnavailableView）：
+Button("重试") { Task { await store.refresh() } }
+// 统一替换为：
+Button("重新读取") { Task { await store.refresh() } }
+```
+
+核查依据：`Scripts/` 与 `Tests/` 中检索 `重试` 匹配数为 **0**，没有任何脚本或测试断言依赖该按钮文字；`docs/` 白名单外仅 2026-12-27 历史计划/设计文档的散文提及早期「重试」按钮描述（非可执行断言，本次不改动历史文档）。
+
+### 5.4 窗口根唯一 `.confirmationDialog`（快照参数传递、无静默早退）
+
+确认弹窗的关闭与快照时序（消除「窗关了却什么都没删」竞态）：点击 `.confirmationDialog` 的「永久删除」按钮后，沿用 SwiftUI 系统行为**立即关闭弹窗**；按钮 action 闭包内第一行同步执行 `let snapshot = store.pendingDeleteItems` 捕获值类型数组副本，再排入 `Task { await store.confirmPendingDelete(items: snapshot) }`；随后系统关窗回调 `Binding.set(false)` → `cancelPendingDelete()` 把 Store 上的 `isDeleteConfirmationPresented` 置 false 并清空 `pendingDeleteItems`，这一 UI 状态清理**绝不影响**已经作为参数值传递出去的 `snapshot`（Swift 值语义数组拷贝）。`confirmPendingDelete(items:)` 全程只读参数 `items` 与函数开头计算出的局部常量 `ids`（在任何 `await` 之前生成），不回读 Store 的 `pendingDeleteItems`。`cancelPendingDelete()` 仅负责清理弹窗 UI 展示状态，由「取消」按钮与 `isPresented` 绑定 setter 调用，也可在恢复备份等清理流程中安全复用。点击确认后无论成功还是失败，结果都通过主区常驻错误/过期数据横幅反馈（Inspector 打开显示详情或摘要时，对应删除区下方也会同步显示 `store.errorMessage` 红字），失败可在重新选择目标后再次发起删除。
 
 ```swift
 // Sources/LoveLifeDesktop/PlannerView.swift
@@ -803,7 +889,8 @@ Button(store.isInspectorPresented ? "隐藏详情" : "显示详情", systemImage
     titleVisibility: .visible
 ) {
     Button("永久删除", role: .destructive) {
-        Task { await store.confirmPendingDelete() }
+        let snapshot = store.pendingDeleteItems
+        Task { await store.confirmPendingDelete(items: snapshot) }
     }
     .disabled(store.isBusy)
     Button("取消", role: .cancel) {
@@ -813,7 +900,7 @@ Button(store.isInspectorPresented ? "隐藏详情" : "显示详情", systemImage
     Text(deleteConfirmationMessage)
 }
 
-// B) 以下两个计算属性放在 struct PlannerView 内、body 外（普通计算属性，非 @ViewBuilder 闭包，可正常使用 let/if/return）：
+// B) 以下两个计算属性放在 struct PlannerView 内、body 外（普通计算属性，非 @ViewBuilder 闭包）：
 private var deleteConfirmationTitle: String {
     store.pendingDeleteItems.count == 1
         ? "永久删除这个任务？"
@@ -830,19 +917,16 @@ private var deleteConfirmationMessage: String {
     } else {
         firstParagraph = "将永久删除这 \(items.count) 个任务（ID：\(idPreview)）。永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。"
     }
-    return firstParagraph + "\n\n确认后删除前会自动在本机备份，误删可通过「本机保护 → 从备份恢复…」找回。"
+    return firstParagraph + "\n\n确认后先在本机 Backups/AutoDelete 目录生成整库备份，备份失败则不删除。「本机保护 → 从备份恢复…」会把整个数据库回滚到备份时点，不是只找回被删任务；备份之后的其他新增和修改也会一并回退，恢复前会再次确认。"
 }
 ```
 
 
-契约要点：
-
-- 弹窗挂在 `NavigationSplitView` 根修饰链（`.tint(.teal)` 附近），属于窗口级 sheet/dialog，不在任何 `ScrollView` 内，也不因 Inspector 开关而销毁重建；全局只此一个删除确认弹窗。
-- `pendingDeleteItems` 在 `requestDeleteConfirmation` 调用时一次性快照 `id` 与 `title`：弹窗显示期间即使用户按 `⌘R`、外部进程增删其他任务、详情加载完成或列表刷新，弹窗标题/message 中的 ID 与数量**绝不改变**，确认删除的也只有快照中的这些 ID（快照锁定）。
-- 用户在弹窗打开期间切侧栏：`select(_:)` 先 `cancelPendingDelete()`（等价取消，0 删除并清空快照），再切视图与重置多选。弹窗自身模态会阻挡鼠标点击主列表改选任务；键盘 `Esc` 或点「取消」走 `cancelPendingDelete()` 清空快照并关闭弹窗。
-- 确认按钮闭包只有 `Task { await store.confirmPendingDelete() }`，**不含任何 `guard`**；`.disabled(store.isBusy)` 让忙碌时按钮 visibly 置灰，配合下方 `confirmPendingDelete` 内的报错兜底，消除一切「点了没反应还悄悄关掉」的路径。
+要点：弹窗挂在 `NavigationSplitView` 根（窗口级、不在 `ScrollView` 内、不随 Inspector 开关卸载）。「取消」按钮与 `isPresented` setter 的 false 分支调用 `cancelPendingDelete()` 清理弹窗展示状态；「永久删除」按钮在闭包内同步捕获 `snapshot` 后调用 `confirmPendingDelete(items:)`，闭包本身不含任何提前 `return` 的 `guard`；按钮保留 `.disabled(store.isBusy)` 使忙碌时呈禁用态，函数内防御性 `guard` 全部伴随 `setError` 可见错误文案。
 
 ### 5.5 `PlannerStore` 精确签名与实现契约
+
+列表行选中与详情展示的关系（唯一口径）：`taskSelection` 只表示**当前主列表行选中集合**（由 `refresh()` 的 `prune(keeping:)` 保证其 `selectedIDs` 始终为当前列表 `orderedIDs` 的子集），右侧详情展示由 `selectedTaskID`/`selectedTaskDetail`/`isLoadingDetail` 独立承载：（1）普通单击任务行、右键「查看详情」：设 `taskSelection = [id]` 并加载该 ID 详情（`isInspectorPresented = true`）；（2）从详情内部点关联日行动或子任务按钮（`TaskDetailView` 的关联行动/子任务标题按钮），或周/月展开区的关联行动按钮（`PeriodPlanView` 的关联行动按钮与右键「查看详情」）：统一调用 `openRelatedTaskDetail(id:)`，它先 `taskSelection.reset()`（允许此刻列表 0 行高亮而右侧显示关联任务详情）再加载该 ID 详情，后续按 `⌘R`、窗口重新激活触发的 `refresh()` 都**不会**因为 `taskSelection` 为空而清掉这个详情；（3）多选 >1 时 Inspector 优先显示 `TaskSelectionSummaryView` 多选摘要，详情字段清空；（4）单选 1 项时 Inspector 显示该 ID 的 `TaskDetailView`，但展示详情的依据是 `detail.task.id == selectedTaskID` 而非要求 `taskSelection` 非空。
 
 ```swift
 // Sources/LoveLifeDesktop/PlannerStore.swift（PlannerStore 为 @MainActor @Observable final class，以下均为 internal）
@@ -851,42 +935,47 @@ struct PendingDeleteItem: Equatable, Sendable {
     let title: String
 }
 
-// PlannerStore 新增存储属性
+// PlannerStore 新增存储属性（本声明块只含存储属性；全部计算属性均带函数体在下方实现块给出，切勿把无函数体的计算属性当存储属性粘贴）
 var taskSelection = TaskSelectionState()
 var isLoadingDetail = false
 var isDeleteConfirmationPresented = false
 var pendingDeleteItems: [PendingDeleteItem] = []
 
-// PlannerStore 新增计算属性
-var selectedTaskIDs: Set<Int64> { taskSelection.selectedIDs }
-var currentOrderedIDs: [Int64]
-var isCurrentSelectionReadOnly: Bool
-
-// PlannerStore 新增/保留方法签名
+// PlannerStore 新增/保留的方法签名（完整实现见下方实现块）
 func handleRowClick(id: Int64, orderedIDs: [Int64], shift: Bool, command: Bool) async
 func handleRowRightClick(id: Int64, orderedIDs: [Int64])
 func contextDeleteTargetIDs(clickedRowID: Int64, orderedIDs: [Int64]) -> [Int64]
 func selectAllVisibleTasks(orderedIDs: [Int64]) async
 func clearTaskSelection() async
+func openRelatedTaskDetail(id: Int64) async
+func resetAfterBackupRestore()
 func requestDeleteConfirmation(ids: [Int64])
 func cancelPendingDelete()
-@discardableResult func confirmPendingDelete() async -> Bool
-@discardableResult func deleteTask(id: Int64) async -> Bool
+@discardableResult func confirmPendingDelete(items: [PendingDeleteItem]) async -> Bool
 func displayTitle(for id: Int64) -> String
 func selectTask(_ id: Int64?) async
 func select(_ item: SidebarItem) async
-func refresh() async
+@discardableResult func refresh() async -> Bool
 
-// PlannerStore 私有复用辅助
-private func reconcileDetailWithSelection() async
+// 私有辅助方法签名（私有收敛枚举与实现均在下方实现块完整给出）
+private func clearDetailFields()
+private func reconcileListSelectionDetail(previousCount: Int, reason: ListSelectionConvergence) async
 private func performDetailLoad(id: Int64, generation: Int) async
 private func taskTitleFallback(for id: Int64) -> String
 ```
 
-`PlannerStore` 各方法精确实现（`refresh()` 除插入下段修剪逻辑外保持原有结构与 generation 守卫不变）：
+成员方法完整实现（类内成员按 4 空格缩进；下面代码块含私有收敛枚举、全部计算属性完整函数体与全部方法体——本任务**彻底删除**桌面旧的单条删除包装方法，桌面所有删除入口只走 `requestDeleteConfirmation(ids:)` + `confirmPendingDelete(items:)`；Core `PlannerService.deleteTask(id:)` 保留给 CLI 单 ID 分支使用）：
 
 ```swift
-// currentOrderedIDs 与 isCurrentSelectionReadOnly
+// Sources/LoveLifeDesktop/PlannerStore.swift 成员实现块
+// 私有收敛原因枚举（放在 PlannerStore 类内）：
+private enum ListSelectionConvergence {
+    case userGesture
+    case prunedByRefresh
+    case afterBatchDelete
+}
+
+// 计算属性（全部带完整计算闭包体）
 var currentOrderedIDs: [Int64] {
     switch selection {
     case .inbox:
@@ -911,6 +1000,27 @@ var isCurrentSelectionReadOnly: Bool {
     return false
 }
 
+var batchDeleteTargetIDs: [Int64] {
+    let selected = taskSelection.selectedIDs
+    guard !selected.isEmpty else { return [] }
+    let ordered = currentOrderedIDs.filter { selected.contains($0) }
+    let remainder = selected.subtracting(Set(ordered)).sorted()
+    return ordered + remainder
+}
+
+var selectedTaskIDs: Set<Int64> { taskSelection.selectedIDs }
+
+private func clearDetailFields() {
+    detailGeneration += 1
+    isLoadingDetail = false
+    selectedTaskID = nil
+    selectedTaskDetail = nil
+}
+
+private func taskTitleFallback(for id: Int64) -> String {
+    "任务 #\(id)"
+}
+
 func displayTitle(for id: Int64) -> String {
     if let detail = selectedTaskDetail, detail.task.id == id { return detail.task.title }
     if let hit = inbox.first(where: { $0.id == id }) { return hit.title }
@@ -920,12 +1030,9 @@ func displayTitle(for id: Int64) -> String {
     return taskTitleFallback(for: id)
 }
 
-private func taskTitleFallback(for id: Int64) -> String {
-    "任务 #\(id)"
-}
-
-// 行点击与多选收敛
+// 列表行选中操作：先改 taskSelection，再统一走唯一收敛入口
 func handleRowClick(id: Int64, orderedIDs: [Int64], shift: Bool, command: Bool) async {
+    let previousCount = taskSelection.selectedIDs.count
     if shift {
         taskSelection.selectRange(to: id, orderedIDs: orderedIDs)
     } else if command {
@@ -933,32 +1040,7 @@ func handleRowClick(id: Int64, orderedIDs: [Int64], shift: Bool, command: Bool) 
     } else {
         taskSelection.selectSingle(id: id, orderedIDs: orderedIDs)
     }
-    await reconcileDetailWithSelection()
-}
-
-private func reconcileDetailWithSelection() async {
-    switch taskSelection.selectedIDs.count {
-    case 0:
-        await selectTask(nil)
-    case 1:
-        if let soleID = taskSelection.selectedIDs.first { await selectTask(soleID) }
-    default:
-        detailGeneration += 1
-        isLoadingDetail = false
-        selectedTaskID = nil
-        selectedTaskDetail = nil
-        isInspectorPresented = true
-    }
-}
-
-func selectAllVisibleTasks(orderedIDs: [Int64]) async {
-    taskSelection.selectAll(orderedIDs: orderedIDs)
-    await reconcileDetailWithSelection()
-}
-
-func clearTaskSelection() async {
-    taskSelection.reset()
-    await selectTask(nil)
+    await reconcileListSelectionDetail(previousCount: previousCount, reason: .userGesture)
 }
 
 func handleRowRightClick(id: Int64, orderedIDs: [Int64]) {
@@ -974,34 +1056,78 @@ func handleRowRightClick(id: Int64, orderedIDs: [Int64]) {
 
 func contextDeleteTargetIDs(clickedRowID: Int64, orderedIDs: [Int64]) -> [Int64] {
     if taskSelection.selectedIDs.contains(clickedRowID) {
-        let ordered = orderedIDs.filter { taskSelection.selectedIDs.contains($0) }
-        return ordered.isEmpty ? [clickedRowID] : ordered
+        let targets = batchDeleteTargetIDs
+        return targets.isEmpty ? [clickedRowID] : targets
     }
     return [clickedRowID]
 }
 
-// 详情加载（立即清旧详情、加载期间禁止旧详情写按钮）
+func selectAllVisibleTasks(orderedIDs: [Int64]) async {
+    let previousCount = taskSelection.selectedIDs.count
+    taskSelection.selectAll(orderedIDs: orderedIDs)
+    await reconcileListSelectionDetail(previousCount: previousCount, reason: .userGesture)
+}
+
+func clearTaskSelection() async {
+    taskSelection.reset()
+    await selectTask(nil)
+}
+
+// 唯一列表选中 → 详情收敛入口（删除分散手工收敛）
+private func reconcileListSelectionDetail(
+    previousCount: Int,
+    reason: ListSelectionConvergence
+) async {
+    let selected = taskSelection.selectedIDs
+    switch reason {
+    case .userGesture:
+        if selected.count > 1 {
+            clearDetailFields()
+            isInspectorPresented = true
+        } else if selected.count == 1 {
+            if let soleID = selected.first { await selectTask(soleID) }
+        } else {
+            clearDetailFields()
+            isInspectorPresented = false
+        }
+    case .prunedByRefresh:
+        if selected.count > 1 {
+            clearDetailFields()
+        } else if selected.count == 1, previousCount > 1 {
+            if let soleID = selected.first { await selectTask(soleID) }
+        }
+    case .afterBatchDelete:
+        if selected.count > 1 {
+            clearDetailFields()
+            isInspectorPresented = true
+        } else if selected.count == 1 {
+            if let soleID = selected.first { await selectTask(soleID) }
+        } else {
+            clearDetailFields()
+            isInspectorPresented = false
+        }
+    }
+}
+
+// 详情内关联跳转入口：清空列表行选中集合但保留右侧关联任务详情
+func openRelatedTaskDetail(id: Int64) async {
+    taskSelection.reset()
+    await selectTask(id)
+}
+
+// 纯详情加载器：不修改 taskSelection（列表选中由调用方或 refresh 修剪负责）
 func selectTask(_ id: Int64?) async {
     guard let id else {
-        detailGeneration += 1
-        isLoadingDetail = false
-        selectedTaskID = nil
-        selectedTaskDetail = nil
+        clearDetailFields()
         isInspectorPresented = false
         return
     }
     if id == selectedTaskID, selectedTaskDetail?.task.id == id, !isLoadingDetail {
         isInspectorPresented = true
-        if taskSelection.selectedIDs != [id] {
-            taskSelection = TaskSelectionState(selectedIDs: [id], anchorID: id)
-        }
         return
     }
     detailGeneration += 1
     let generation = detailGeneration
-    if taskSelection.selectedIDs != [id] {
-        taskSelection = TaskSelectionState(selectedIDs: [id], anchorID: id)
-    }
     isLoadingDetail = true
     isInspectorPresented = true
     selectedTaskID = id
@@ -1023,11 +1149,8 @@ private func performDetailLoad(id: Int64, generation: Int) async {
         isLoadingDetail = false
     } catch PlannerError.notFound {
         guard generation == detailGeneration else { return }
-        isLoadingDetail = false
-        selectedTaskID = nil
-        selectedTaskDetail = nil
+        clearDetailFields()
         isInspectorPresented = false
-        taskSelection.prune(keeping: taskSelection.selectedIDs.subtracting([id]))
     } catch {
         guard generation == detailGeneration else { return }
         isLoadingDetail = false
@@ -1035,20 +1158,35 @@ private func performDetailLoad(id: Int64, generation: Int) async {
     }
 }
 
-// 侧栏切换
+// 侧栏切换：弹窗在第一个 await 前取消；复盘保存失败留原视图；成功后行选中与旧详情一并清空、Inspector 关闭
 func select(_ item: SidebarItem) async {
+    if isDeleteConfirmationPresented { cancelPendingDelete() }
     guard item != selection else { return }
     navigationGeneration += 1
     let generation = navigationGeneration
     guard await saveDirtyReviewIfNeeded(), generation == navigationGeneration else { return }
-    if isDeleteConfirmationPresented { cancelPendingDelete() }
     taskSelection.reset()
+    detailGeneration += 1
+    isLoadingDetail = false
+    selectedTaskID = nil
+    selectedTaskDetail = nil
+    isInspectorPresented = false
     selection = item
     isLoadingSelection = true
     await refresh()
 }
 
-// 删除请求、取消与确认（无任何静默 guard return）
+// 备份恢复专用清理：在 restoreBackup 成功后、refresh() 前调用
+func resetAfterBackupRestore() {
+    detailGeneration += 1
+    cancelPendingDelete()
+    taskSelection.reset()
+    isLoadingDetail = false
+    selectedTaskID = nil
+    selectedTaskDetail = nil
+    isInspectorPresented = false
+}
+
 func requestDeleteConfirmation(ids: [Int64]) {
     var seen = Set<Int64>()
     let unique = ids.filter { seen.insert($0).inserted }
@@ -1064,140 +1202,290 @@ func cancelPendingDelete() {
 }
 
 @discardableResult
-func confirmPendingDelete() async -> Bool {
-    guard !pendingDeleteItems.isEmpty else {
-        isDeleteConfirmationPresented = false
+func confirmPendingDelete(items: [PendingDeleteItem]) async -> Bool {
+    let ids = items.map(\.id)
+    guard !items.isEmpty else {
+        setError("没有可删除的目标任务，本次删除未执行。")
         return false
     }
     guard !isBusy else {
-        setError("当前正在处理其他操作，本次未执行删除，请稍后重试。")
+        setError("当前有操作正在进行，本次删除未执行，请稍后重试。")
         return false
     }
     guard !isCurrentSelectionReadOnly else {
-        cancelPendingDelete()
-        setError("当前视图已成为已归档清单只读视图，已取消本次删除，未删除任何任务。")
+        setError("当前视图已成为已归档清单只读视图，本次删除未执行，未删除任何任务。")
         return false
     }
     isBusy = true
     defer { isBusy = false }
-    let ids = pendingDeleteItems.map(\.id)
     do {
         _ = try await service.makeDeleteSafetyBackup()
     } catch {
-        cancelPendingDelete()
-        setError("删除前自动备份失败，已中止本次删除（未删除任何任务）：\(error.localizedDescription)")
+        setError("删除前自动备份失败，已中止本次删除（未删除任何任务）。请检查磁盘剩余空间，以及当前数据目录下 Backups/AutoDelete 目录的权限、是否被同名普通文件占用；处理后请重新发起删除。\n技术原因：\(error.localizedDescription)")
         return false
     }
     do {
         let deleted = try await service.deleteTasks(ids: ids)
-        let deletedSet = Set(deleted.map(\.id))
-        for id in deletedSet { goalTitleCache[id] = nil }
-        taskSelection.prune(keeping: taskSelection.selectedIDs.subtracting(deletedSet))
-        if let currentID = selectedTaskID, deletedSet.contains(currentID) {
-            detailGeneration += 1
-            isLoadingDetail = false
-            selectedTaskID = nil
-            selectedTaskDetail = nil
-            isInspectorPresented = !taskSelection.selectedIDs.isEmpty
+        for item in deleted { goalTitleCache[item.id] = nil }
+        let countBeforeRefresh = taskSelection.selectedIDs.count
+        let refreshed = await refresh()
+        await reconcileListSelectionDetail(previousCount: countBeforeRefresh, reason: .afterBatchDelete)
+        if !refreshed {
+            errorMessage = "删除已完成，但列表刷新失败，请按 ⌘R 重新读取最新列表（保留过期数据提示）。"
         }
-        await refresh()
-        cancelPendingDelete()
         return true
     } catch {
-        await refresh()
-        let prefix: String
+        let refreshed = await refresh()
+        let detailText = error.localizedDescription
+        let message: String
         if let plannerError = error as? PlannerError, case .notFound = plannerError {
-            prefix = "部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表"
+            message = refreshed
+                ? "部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：\(detailText)"
+                : "部分目标任务已不存在，本次删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：\(detailText)"
         } else {
-            prefix = "永久删除失败，本次未删除任何任务"
+            message = refreshed
+                ? "永久删除失败，本次删除未执行完成：\(detailText)"
+                : "永久删除失败，删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：\(detailText)"
         }
-        cancelPendingDelete()
-        setError("\(prefix)：\(error.localizedDescription)")
+        if refreshed {
+            setError(message)
+        } else {
+            errorMessage = message
+        }
         return false
     }
 }
-
-@discardableResult
-func deleteTask(id: Int64) async -> Bool {
-    requestDeleteConfirmation(ids: [id])
-    return await confirmPendingDelete()
-}
 ```
 
-`refresh()` 成功分支多选修剪插入代码（`refresh` 原有 `let inbox = ...` 等局部变量作用域内可用）：
+`refresh()` 完整方法替换代码（改为返回 `Bool` 并带 `@discardableResult`，`prune` 只修剪列表选中集合并调统一收敛）：
 
 ```swift
-// 在 PlannerStore.refresh() 成功分支内（generation == refreshGeneration 守卫之后、errorMessage = nil 附近）插入：
-let validIDs: Set<Int64>
-switch refreshingSelection {
-case .inbox: validIDs = Set(inbox.map(\.id))
-case .day: validIDs = Set((day?.items ?? []).map(\.id))
-case .week, .month: validIDs = Set((period?.items ?? []).map(\.id))
-case .list: validIDs = Set(list.map(\.id))
-}
-let selectionCountBeforePrune = taskSelection.selectedIDs.count
-taskSelection.prune(keeping: validIDs)
-if taskSelection.selectedIDs.count > 1 {
-    detailGeneration += 1
-    isLoadingDetail = false
-    selectedTaskID = nil
-    selectedTaskDetail = nil
-} else if selectionCountBeforePrune != taskSelection.selectedIDs.count {
-    if let soleID = taskSelection.selectedIDs.first, isInspectorPresented {
-        await selectTask(soleID)
-    } else {
-        detailGeneration += 1
-        isLoadingDetail = false
-        selectedTaskID = nil
-        selectedTaskDetail = nil
+// Sources/LoveLifeDesktop/PlannerStore.swift 中完整替换原 refresh() 方法（整段替换，保留其余属性与方法）：
+@discardableResult
+func refresh() async -> Bool {
+    refreshGeneration += 1
+    let generation = refreshGeneration
+    let refreshingSelection = selection
+    let detailID = selectedTaskID
+    let expectedDetailGeneration = detailGeneration
+    if loadedSelection != refreshingSelection { isLoadingSelection = true }
+    do {
+        let today = await service.todayString()
+        let inbox = try await service.inboxTasks()
+        let allCollections = try await service.listCollections(includeArchived: true)
+        async let detail = loadDetail(id: detailID)
+
+        var day: DayPlan?
+        var period: PeriodPlan?
+        var list: [TaskRecord] = []
+        var review: PeriodRecord?
+        var numbers: PeriodNumbers?
+
+        switch refreshingSelection {
+        case .inbox:
+            break
+        case .day(let key):
+            day = try await service.dayPlan(date: key)
+            review = try await service.periodRecord(type: .day, key: key)
+        case .week(let key):
+            period = try await service.weekPlan(containing: key)
+            review = try await service.periodRecord(type: .week, key: key)
+            numbers = try await service.periodNumbers(type: .week, key: key)
+        case .month(let key):
+            period = try await service.monthPlan(month: key)
+            review = try await service.periodRecord(type: .month, key: key)
+            numbers = try await service.periodNumbers(type: .month, key: key)
+        case .list(let id):
+            list = try await service.listTasks(listID: id)
+        }
+
+        let loadedDetail = try await detail
+        guard generation == refreshGeneration else { return false }
+        todayKey = today
+        self.inbox = inbox
+        self.allCollections = allCollections
+        collections = includeArchivedCollections ? allCollections : allCollections.filter { !$0.archived }
+        dayPlan = day
+        periodPlan = period
+        listItems = list
+        if case .list(let id) = refreshingSelection { listItemsID = id } else { listItemsID = nil }
+        updateReview(record: review)
+        periodReview = review
+        periodNumbers = numbers
+        if detailGeneration == expectedDetailGeneration, detailID == selectedTaskID,
+           let loadedDetail {
+            selectedTaskDetail = loadedDetail.value
+            if loadedDetail.wasNotFound {
+                selectedTaskID = nil
+                isInspectorPresented = false
+                isLoadingDetail = false
+            }
+        }
+        goalTitleCache = [:]
+        isLoaded = true
+        loadedSelection = refreshingSelection
+        isLoadingSelection = false
+        errorMessage = nil
+        isShowingStaleData = false
+
+        let validIDs: Set<Int64>
+        switch refreshingSelection {
+        case .inbox: validIDs = Set(inbox.map(\.id))
+        case .day: validIDs = Set((day?.items ?? []).map(\.id))
+        case .week, .month: validIDs = Set((period?.items ?? []).map(\.id))
+        case .list: validIDs = Set(list.map(\.id))
+        }
+        let selectionCountBeforePrune = taskSelection.selectedIDs.count
+        taskSelection.prune(keeping: validIDs)
+        await reconcileListSelectionDetail(previousCount: selectionCountBeforePrune, reason: .prunedByRefresh)
+        return true
+    } catch {
+        guard generation == refreshGeneration else { return false }
+        isLoadingSelection = false
+        errorMessage = error.localizedDescription
+        isShowingStaleData = hasVisibleCache
+        return false
     }
 }
 ```
 
-关键时序保证说明：
+时序与不变量要点：
 
-- `selectTask` 在第一次 `await`（`saveDirtyReviewIfNeeded`）**之前**就完成 `detailGeneration += 1`、`isLoadingDetail = true`、`selectedTaskID = id`、`selectedTaskDetail = nil`：从点击新任务的第一帧起 Inspector 就是加载占位，旧任务的删除/完成按钮立即从视图树消失，彻底消除 C2 方向一的旧按钮窗口。若复盘保存失败返回 false，`isLoadingDetail` 复位为 false 且详情保持空，Inspector 显示「任务详情未加载 / 任务 #id … / 重新读取详情」明确状态与重试入口。
-- `performDetailLoad` 与 `handleRowRightClick` 的并发安全：`detailGeneration` 单调递增，`makeDetail` 完成后检查 `generation == detailGeneration` 才写入，任何后到的旧加载结果直接丢弃。
-- `refresh()` 成功会执行 `errorMessage = nil`，因此 `confirmPendingDelete` 的失败分支严格**先 `await refresh()` 再 `setError(...)`**（备份失败不调用 `refresh()`，直接 `setError`，错误同样保留）。
-- `confirmPendingDelete` 自管 `isBusy = true` / `defer { isBusy = false }` 且**不调用 `runMutation`**，避免 `runMutation` 内部 `guard !isBusy` 重入返回 false 或重复 `refresh`；删除走 `service.deleteTasks(ids:)`（单 ID 也是同一原子事务语义）。成功后 `pendingDeleteItems = []` 且 `isDeleteConfirmationPresented = false`，多选中被删 ID 被剔除、未删的剩余选中项保留（例如右键多选集合之外的单行删除时，其余多选不丢失）。
-
+- `selectTask` 在第一次 `await`（`saveDirtyReviewIfNeeded`）之前就置 `isLoadingDetail = true` 并清空 `selectedTaskDetail`、设定 `selectedTaskID`：旧任务的删除/完成按钮立即从视图树消失，消除 C2 旧按钮窗口；`selectTask` 本身**不改 `taskSelection`**，因此 `openRelatedTaskDetail` 先 `taskSelection.reset()` 再调 `selectTask` 后仍保持 0 行选中状态。
+- `reconcileListSelectionDetail` 是唯一的「列表选中 → 详情展示」收敛入口：用户手势 `.userGesture` 按 `count` 收敛（0 项清详情并关 Inspector，1 项 `selectTask(soleID)`，多选清详情并开摘要）；`.prunedByRefresh`（由 `refresh()` 末尾调用）只在 >1 时进入摘要数据态、在 `previousCount > 1` 且收缩到 1 时 `selectTask(soleID)`，在收缩到 0 时**不主动清详情**（详情任务若已被外部删除，由 `refresh` 的 `loadDetail` `wasNotFound` 分支清空并关闭 Inspector；若是 `openRelatedTaskDetail` 的关联详情则完整保留）；`.afterBatchDelete`（由删除成功分支在 `await refresh()` 之后调用）在剩余 >1 时显示摘要、恰 1 时加载唯一项详情、**恰 0 时清空详情并关闭 Inspector（本任务选定行为）**。
+- 删除确认的成功与失败都不会回读 `store.pendingDeleteItems`（全程只用入参 `items` 和其派生的 `ids`）：
+  - 空目标/忙碌/确认时只读：不触碰选中与详情，直接 `setError` 给明确文案返回 false。
+  - 自动备份失败（fail closed，未执行删除、库内未变）：不调 `refresh()`，直接 `setError` 给出带磁盘/权限/`Backups/AutoDelete` 排障指引的固定提示加技术原因，返回 false；原选中与详情完整保留。
+  - 删除抛错（含 `notFound`）：先 `let refreshed = await refresh()`，只有 `refreshed == true` 才在文案里写「已刷新列表」；`refreshed == false` 时文案写「且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取」，并**直接写 `errorMessage`**（不调 `setError`，避免 `setError` 把 `refresh()` 刚设置的 `isShowingStaleData = true` 覆盖回 false）。
+  - 删除提交成功：清 `goalTitleCache` 对应项，`await refresh()` 后再走 `.afterBatchDelete` 收敛（绝不在 `refresh` 前手动改 `taskSelection` 以免丢失 `previousCount` 收缩信号）；若 `refresh` 返回 false 则直接写 `errorMessage` 提示「删除已完成，但列表刷新失败…」并保留过期数据提示，返回 true（删除本身已提交）。
+- 点击「永久删除」后弹窗已由系统关闭，任何成功/失败结果都通过 `PlannerView` 顶部常驻横幅（`errorMessage`/`isShowingStaleData` 分支，按钮为「重新读取」）和详情/摘要删除区下方的 `store.errorMessage` 红字反馈。
 
 ### 5.6 桌面文案与模板汇总表（逐字一致基准）
 
 | 用途 | 精确文案 / 模板 |
 | --- | --- |
 | 详情删除按钮标题（AX label 同） | `删除任务…` |
-| 行右键删除菜单标题 | 目标数 `targets.count > 1` 时为 `删除 \(count) 个任务…`，否则 `删除任务…`（`count` 为整数插值） |
+| 行右键删除菜单标题（`allowsEditing` 为真且目标数 `n` 计算自 `contextDeleteTargetIDs`） | `n > 1` 时为 `删除 \(n) 个任务…`，否则 `删除任务…` |
+| 已归档只读下禁用的行右键删除菜单标题（`allowsEditing` 为假时固定） | `删除任务…（已归档只读）` |
 | 详情「永久删除」小标题 | `永久删除` |
-| 删除禁用就近说明（`isReadOnly` 时） | `当前为已归档清单只读视图，不能永久删除；请先在上方取消归档。` |
-| 删除禁用就近说明（`store.isBusy \|\| store.isLoadingDetail` 时） | `正在处理其他操作或读取任务详情，请稍候再试。` |
-| 删除正常可用就近说明 | `永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动在本机备份。` |
-| 多选摘要标题 | `已选中 \(count) 项任务`（例如 `已选中 12 项任务`） |
-| 多选摘要预览超出提示 | `… 以及另外 \(overflow) 项`（`overflow = count - 10`） |
-| 多选摘要批量删除按钮标题 | `删除 \(count) 个任务…`（例如 `删除 12 个任务…`） |
+| 删除禁用就近说明（`isReadOnly` 时，详情与多选摘要共用） | `当前为已归档清单只读视图，不能永久删除；请先在上方取消归档。` |
+| 删除禁用就近说明（`store.isBusy \|\| store.isLoadingDetail` 时，详情与摘要共用） | `正在处理其他操作或读取任务详情，请稍候再试。` |
+| 删除正常可用就近说明（详情与摘要共用） | `永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动生成整库备份（恢复为整库回滚）。` |
+| 多选摘要标题 | `已选中 \(count) 项任务`（`count` 取 `store.batchDeleteTargetIDs.count`） |
+| 多选摘要预览超出提示 | `… 以及另外 \(overflow) 项`（`overflow = count - 10`，`count = store.batchDeleteTargetIDs.count`） |
+| 多选摘要批量删除按钮标题 | `删除 \(count) 个任务…`（`count` 取 `store.batchDeleteTargetIDs.count`） |
 | 多选摘要取消多选按钮标题 | `取消多选` |
 | 确认弹窗标题（单条，`count == 1`） | `永久删除这个任务？` |
 | 确认弹窗标题（批量，`count > 1`） | `永久删除这 \(count) 个任务？` |
 | 确认弹窗 message 第一段（单条） | `将永久删除任务 #\(item.id)「\(item.title)」。永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。` |
 | 确认弹窗 message 第一段（批量） | `将永久删除这 \(count) 个任务（ID：\(idPreview)）。永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。` |
-| 确认弹窗 message 第二段（单/批量共用，以 `\n\n` 拼接） | `确认后删除前会自动在本机备份，误删可通过「本机保护 → 从备份恢复…」找回。` |
-| `idPreview` 规则 | `items.prefix(5).map { String($0.id) }.joined(separator: ", ") + (items.count > 5 ? ", …" : "")` |
-| 确认弹窗确认按钮标题与角色 | `永久删除`，`role: .destructive`，`.disabled(store.isBusy)` |
-| 确认弹窗取消按钮标题与角色 | `取消`，`role: .cancel` |
-| Store 忙碌时点确认（按钮已禁用外的兜底）错误文案 | `当前正在处理其他操作，本次未执行删除，请稍后重试。` |
-| Store 确认时视图已变归档只读的兜底错误文案 | `当前视图已成为已归档清单只读视图，已取消本次删除，未删除任何任务。` |
-| 自动备份失败错误前缀（fail closed） | `删除前自动备份失败，已中止本次删除（未删除任何任务）：`（后接 `error.localizedDescription`） |
-| 删除抛 `notFound` 错误前缀 | `部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表`（后接 `：\(error.localizedDescription)`） |
-| 删除抛其他错误前缀 | `永久删除失败，本次未删除任何任务`（后接 `：\(error.localizedDescription)`） |
-| 详情加载失败重试区标题 | `任务详情未加载` |
-| 详情加载失败重试按钮标题 | `重新读取详情` |
+| 确认弹窗 message 第二段（单/批量共用，以 `\n\n` 拼接） | `确认后先在本机 Backups/AutoDelete 目录生成整库备份，备份失败则不删除。「本机保护 → 从备份恢复…」会把整个数据库回滚到备份时点，不是只找回被删任务；备份之后的其他新增和修改也会一并回退，恢复前会再次确认。` |
+| `idPreview` 规则 | `items.prefix(5).map { String($0.id) }.joined(separator: ", ") + (items.count > 5 ? ", …" : "")`（弹窗中 `items` 取自 `store.pendingDeleteItems`；按钮闭包同步捕获同一份快照） |
+| 确认弹窗确认按钮标题与角色 | `永久删除`，`role: .destructive`，`.disabled(store.isBusy)`，闭包内同步捕获 `snapshot` 后调 `confirmPendingDelete(items:)` |
+| 确认弹窗取消按钮标题与角色 | `取消`，`role: .cancel`，动作 `store.cancelPendingDelete()` |
+| 确认时目标快照为空（`items` 为空）错误文案 | `没有可删除的目标任务，本次删除未执行。` |
+| 确认时 Store 忙碌兜底错误文案 | `当前有操作正在进行，本次删除未执行，请稍后重试。` |
+| 确认时视图已变归档只读错误文案 | `当前视图已成为已归档清单只读视图，本次删除未执行，未删除任何任务。` |
+| 自动备份失败固定提示（后接换行与 `技术原因：` + `error.localizedDescription`） | `删除前自动备份失败，已中止本次删除（未删除任何任务）。请检查磁盘剩余空间，以及当前数据目录下 Backups/AutoDelete 目录的权限、是否被同名普通文件占用；处理后请重新发起删除。` |
+| 删除抛 `notFound` 且刷新成功文案 | `部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：`（后接 `detailText`） |
+| 删除抛 `notFound` 且刷新失败文案 | `部分目标任务已不存在，本次删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：`（后接 `detailText`） |
+| 删除抛其他错误且刷新成功文案 | `永久删除失败，本次删除未执行完成：`（后接 `detailText`） |
+| 删除抛其他错误且刷新失败文案 | `永久删除失败，删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：`（后接 `detailText`） |
+| 删除已提交成功但随后 `refresh()` 返回 false 提示 | `删除已完成，但列表刷新失败，请按 ⌘R 重新读取最新列表（保留过期数据提示）。` |
+| 主区顶部调用 `store.refresh()` 的重试按钮标题（`PlannerView` 三处统一替换） | `重新读取`（替换原 `重试`，避免误导用户以为会重试删除） |
+| 详情加载失败重试区标题与按钮 | `任务详情未加载`；按钮 `重新读取详情`（动作调 `selectTask(failedID)`） |
 | 详情加载中进度文案 | `正在读取任务详情…` |
+
+### 5.7 备份恢复入口与多选/弹窗状态协同
+
+普通 `⌘R` 刷新与「从备份恢复…」的状态语义严格区分、互不混用：普通 `⌘R` 或 `scenePhase` 激活触发的 `refresh()` 保留待确认删除弹窗的展示状态与已捕获快照（G04 验证弹窗开着按 `⌘R` 后确认仍删锁定 ID），只修剪列表行选中集合中已不存在的 ID，且绝不清除 `openRelatedTaskDetail(id:)` 打开的关联任务详情；而备份恢复是整库回滚，成功后（`restoreBackup` 返回后、`refresh()` 前）必须调用 `store.resetAfterBackupRestore()`：递增 `detailGeneration` 使任何在途 `performDetailLoad` 代际失效、调 `cancelPendingDelete()` 关闭并清理删除确认弹窗、重置 `taskSelection` 清空列表行高亮、清空详情字段并关闭 Inspector，随后清理复盘草稿并刷新（G39 验证）。同时备份/恢复菜单按钮与恢复确认按钮在 `store.isBusy` 或删除确认弹窗展示期间禁用；`restore(from:)` 入口守卫若遇到忙碌/恢复中/删除弹窗未处理时不静默返回，而是设置可见 `notice` 与 `noticeIsError = true` 后返回。
+
+`ProtectionMenuView.swift` 允许修改成员的精确替换代码（已列入允许修改源码白名单）：
+
+```swift
+// Sources/LoveLifeDesktop/ProtectionMenuView.swift
+// 仅替换以下两个成员（其余成员 chooseBackupDirectory/chooseRestoreFile/backUp(to:) 保持基线不动）：
+
+var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+        Menu("本机保护") {
+            Button("备份到本机目录…") { chooseBackupDirectory() }
+                .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+            Button("从备份恢复…") { chooseRestoreFile() }
+                .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+        }
+        .help("本地备份与恢复")
+        Text("数据仅存本机 · 未加密")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        if let notice {
+            Text(notice)
+                .font(.caption)
+                .foregroundStyle(noticeIsError ? Color.red : Color.secondary)
+                .textSelection(.enabled)
+        }
+    }
+    .confirmationDialog("用备份覆盖当前数据？", isPresented: $showRestoreConfirm) {
+        Button("确认恢复", role: .destructive) {
+            guard let url = pendingRestoreURL else {
+                notice = "未找到待恢复的备份文件路径，本次恢复未执行。"
+                noticeIsError = true
+                return
+            }
+            Task { await restore(from: url) }
+        }
+        .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+        Button("取消", role: .cancel) {
+            pendingRestoreURL = nil
+        }
+    } message: {
+        Text("将用所选备份替换当前库内容（整库回滚到备份时点），当前未备份的改动会被替换。")
+    }
+}
+
+@MainActor
+private func restore(from url: URL) async {
+    guard !isOperating, !store.isBusy, !store.isDeleteConfirmationPresented else {
+        notice = "当前有操作正在进行或删除确认弹窗尚未处理，本次恢复未执行，请稍后重试。"
+        noticeIsError = true
+        return
+    }
+    isOperating = true
+    store.isBusy = true
+    defer {
+        isOperating = false
+        store.isBusy = false
+        pendingRestoreURL = nil
+    }
+    do {
+        let result = try await store.service.restoreBackup(fromFile: url.path)
+        store.resetAfterBackupRestore()
+        store.reviewDraft = ""
+        store.reviewDraftPeriod = nil
+        store.reviewDraftPeriodKey = nil
+        let refreshed = await store.refresh()
+        if refreshed, store.errorMessage == nil {
+            notice = "已恢复：\(result.restoredFromFileName)"
+            noticeIsError = false
+        } else {
+            notice = "已恢复：\(result.restoredFromFileName)，但当前视图刷新失败，请切换侧栏项目或按 ⌘R 重新读取"
+            noticeIsError = true
+        }
+    } catch {
+        notice = "恢复失败：\(error.localizedDescription)"
+        noticeIsError = true
+        await store.refresh()
+    }
+}
+```
 
 ## 6. 删除前自动本地安全备份（防误删兜底）
 
 ### 6.1 方案对比与选定
 
-- **选定基线**：桌面发起的**所有永久删除（单条与批量统一）**在写库删除前，先由 `PlannerService` 在本地生成一份 Online Backup 一致性快照；备份失败**直接中止本次删除（fail closed）**并显示明确错误，**0 删除**，不提供默认开启的「仍要强行删除」按钮。CLI 本身保持可脚本化的非交互行为，不强制每次 CLI `delete` 都自动备份（否则 `85`/`90` 与 Agent 高频调用会留下大量不可控文件，且 Agent 路径由调用方自行决定；文档在 CLI 章节明确提示重要清理前先 `lovelife backup`）。`PlannerStore.confirmPendingDelete` 与 `deleteTask` 两条桌面路径全部覆盖。
+- **选定基线**：桌面发起的**所有永久删除（单条与批量统一）**在写库删除前，先由 `PlannerService` 在本地生成一份 Online Backup 一致性快照；备份失败**直接中止本次删除（fail closed）**并显示明确错误，**0 删除**，不提供默认开启的「仍要强行删除」按钮。CLI 本身保持可脚本化的非交互行为，不强制每次 CLI `delete` 都自动备份（否则 `85`/`90` 与 Agent 高频调用会留下大量不可控文件，且 Agent 路径由调用方自行决定；文档在 CLI 章节明确提示重要清理前先 `lovelife backup`）。桌面所有删除路径（`requestDeleteConfirmation` → `confirmPendingDelete(items:)`）统一覆盖。
+
+桌面与 CLI 边界原句（同步写入 README）：「桌面所有永久删除均有确认弹窗并在删除前自动备份（恢复为整库回滚）。」「CLI `delete` 为供脚本/Agent 使用的非交互命令，不弹确认也不自动写备份，重要批量清理前请先执行 `lovelife backup`。」同时明确：自动备份恢复是**整库回滚到备份时点**，会把备份之后的其他新增和修改一并回退，不是单独找回某一条被删任务。
 - 备选 1：只对批量 `>1` 自动备份，单条不备份。
 - 备选 2：备份失败时弹「备份失败，是否仍要继续删除？」默认按钮继续。
 - 取舍理由：单条永久删除同样不可恢复，统一所有桌面永久删除前备份使规则一致、用户预期简单；备份只是本地增量磁盘开销极小（本地 SQLite 文件通常数百 KB 至数 MB，保留 20 份有上限），而「fail closed 直接中止」比「失败后给一个容易误点的继续按钮」更安全，符合主公防误删底线。
@@ -1210,7 +1498,7 @@ if taskSelection.selectedIDs.count > 1 {
 | 显式目录参数 | `makeDeleteSafetyBackup(toDirectory:keepLast:)` 的 `directory != nil` 时，校验 `hasPrefix("/")` 且不含 `"\0"`，否则抛 `PlannerError.invalidDirectory`（CLI 错误码 `invalid_directory` exit 2；Core 测试传临时目录用） |
 | 目录权限 | 不存在时 `createDirectory(..., withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])`；已存在时校验确为目录，并强制 `setAttributes([.posixPermissions: 0o700], ...)`；失败抛 `storageUnavailable` |
 | 文件命名 | 固定前缀 `LoveLife-AutoDelete-`，经 `writeBackup(toDirectory:fileNamePrefix:)` 生成 `LoveLife-AutoDelete-yyyyMMdd-HHmmss[-N].sqlite`（同秒排他创建递增 `-1`、`-2`），文件名只含固定前缀与时间戳，**不含任务标题、用户名或个人路径** |
-| 文件权限 | `O_CREAT | O_EXCL` 以 `0o600` 排他创建，并在校验通过后再次 `setAttributes([.posixPermissions: 0o600])` |
+| 文件权限 | `O_CREAT \| O_EXCL` 以 `0o600` 排他创建，并在校验通过后再次 `setAttributes([.posixPermissions: 0o600])` |
 | 一致性单文件 | 复用 `SQLiteStore.writeNewBackupFile`（内部为 SQLite Online Backup API `sqlite3_backup_step(..., -1)`，读取包括未 checkpoint WAL 页在内的完整库镜像）+ `validateBackupFile(expectedSchemaRange: 1...SQLiteStore.migrations.count)` 预检。`writeNewBackupFile` 内目标连接已由 `defer` 关闭后，`removeEmptySidecars` 保证不残留非空 `-wal`（若有非空 `-wal` 视为失败清理半成品），并清理 0 字节 `-wal`/`-shm` 临时伴随文件，最终目录内只留下自洽单 `.sqlite` 文件 |
 | 保留份数与排序 | `keepCount = max(1, keepLast)`（默认 20，即使误传 `0` 或负数也至少保留刚生成的这 1 份）。枚举目录（`contentsOfDirectory` 仅列目录顶层、不递归子目录，`options: []`）中同时满足：文件名 `hasPrefix("LoveLife-AutoDelete-")` 且 `hasSuffix(".sqlite")`、`resourceValues` 的 `isRegularFile == true`、`isSymbolicLink != true` 的项；按 `(contentModificationDate, fileName)` **降序**（最新在前，同刻按文件名降序保证确定性）排序，仅删除 `dropFirst(keepCount)` 之后的旧文件 |
 | 清理边界与容错 | 旧备份清理用 `try?` 尽力而为（含对应的 `-wal`/`-shm` 残留清理），删旧文件失败**不否定**已经生成并通过校验的新备份；**绝不删除**其他前缀文件（例如手动备份 `LoveLife-2027....sqlite` 不匹配 `LoveLife-AutoDelete-` 完整前缀）、其他扩展名文件、符号链接、子目录或目录外的任何用户文件 |
@@ -1424,7 +1712,7 @@ public func makeDeleteSafetyBackup(
 
 | 输入情况 | `deleteTasks(ids:)` 行为 | 事务与副作用 | CLI 表现（`delete` 命令） |
 | --- | --- | --- | --- |
-| `ids == []`（空数组） | 立即返回 `[]` | **不开写事务、零 SQL 写入**（`deleteTasks` 内可在 `withStoreTransaction` 前短路：`guard !ids.isEmpty else { return [] }`；`deleteTasksIn` 内同样 `guard !uniqueIDs.isEmpty else { return [] }`） | CLI 层 `positionalArgs.isEmpty` 已先判 `usage` exit 2，不会以空参数调到 Core；保留 Core 空数组契约便于内部/批量复用 |
+| `ids == []`（空数组） | 立即返回 `[]` | **零业务数据写入**（不增删改任何 `tasks` 行、`task_events` 事件；`deleteTasksIn` 内 `guard !uniqueIDs.isEmpty else { return [] }` 短路） | CLI 层 `positionalArgs.isEmpty` 已先判 `usage` exit 2，不会以空参数调到 Core；Core 空数组契约保证零业务数据写入 |
 | 输入含重复 ID（如 `[5, 5, 3]`） | 按**首次出现顺序去重**为 `[5, 3]` 执行，返回长度为 2 的快照数组 | 每个 ID 只删一次、只校验一次存在性；不重复计数 | CLI ≥2 token 分支输出长度为去重后数量的 JSON 数组（如 `delete 5 5` 传 2 个 token 走数组分支，输出 1 个元素数组） |
 | 全部 ID 都存在（含 `weekGoalID`/`parentTaskID` 互相关联或批次内互指） | 返回按 `uniqueIDs` 首次出现顺序排列的**删除前完整 `TaskRecord` 快照数组**（保留删除前 `revision` 与各字段值） | 单事务原子提交：存活关联行解引用、被删任务事件删除、被删任务行删除全部成功才 `COMMIT` | exit 0，stdout 为结果 JSON/文本，stderr 空 |
 | 任一 ID 不存在（含混入 `0`、负数、从未存在或已被删除的 ID） | 抛 `PlannerError.notFound`，不返回部分结果 | **严格原子（全删或全不删）**：校验在第一步完成，缺失即 `throw`，整批 `ROLLBACK`；零解引用、零 `revision` 变化、零新事件、零行删除（实现中第 1 步在写任何数据前完成全量存在性校验，双保险） | `.notFound` → `not_found` exit 2，stdout 为空，stderr 单行（`--json` 为 `{"error":"not_found","message":"..."}`） |
@@ -1543,7 +1831,7 @@ internal func deleteTaskRows(ids: [Int64]) throws
 | `deleteTaskEvents(taskIDs:)` | `DELETE FROM task_events WHERE task_id IN (\(placeholders))` | 每块 `bind`/`step` 检查同上 |
 | `deleteTaskRows(ids:)` | 先按块执行 `UPDATE tasks SET week_goal_id = NULL WHERE id IN (\(placeholders))` 与 `UPDATE tasks SET parent_task_id = NULL WHERE id IN (\(placeholders))`（仅清本批待删行自身的外键列、不增 `revision`、不动存活行），随后再按块执行 `DELETE FROM tasks WHERE id IN (\(placeholders))` | 为什么先清待删行自身外键：系统 SQLite 对 `ON DELETE RESTRICT` 在 `DELETE` 语句内**逐行即时检查**而非语句结束才检查——若批内行 C 的 `parent_task_id` 指向同批被删行 P 且原值未清，`DELETE` 扫到 P 时 C 可能还没删到，导致整批外键失败（方案冒烟已在 macOS 27.3 实测复现并验证本修复）。执行前置 `UPDATE` 后任何 `IN` 行序都不会残留指向被删 ID 的引用；不增 `revision`（行随即在同一事务物理删除）且 `snapshots` 早已在第 1 步读出不受影响；`UPDATE` 不触发仅针对 `scheduled_start, scheduled_end` 的触发器。每条 `DELETE` 后累加 `sqlite3_changes(db)`，结束后 `guard totalChanges == ids.count else { throw PlannerError.storageUnavailable }` |
 
-所有 `IN` 列表统一按文件内 `private func idChunks(_ ids: [Int64], size: Int = 500) -> [[Int64]]` 每 **500** 个 ID 分块；**任一数组参数为空时对应 helper 立即返回（查询返回 `[]`、写入直接 `return`），绝不执行 SQL、绝不生成 `IN ()`**。全部经 `withStatement` 执行（内部已 `defer { sqlite3_finalize(statement) }`，闭包内不再 finalize）；`Store+Deletion.swift` 顶部已有 `import SQLite3`，不使用 `Store+Tasks.swift` 的 `private bindText`（本文件 SQL 全部只绑定 `Int64`，不需要文本绑定）。
+所有 `IN` 列表统一按文件内 `private func llBatchChunks(_ ids: [Int64]) -> [[Int64]]`（固定每块 500 个 ID） 每 **500** 个 ID 分块；**任一数组参数为空时对应 helper 立即返回（查询返回 `[]`、写入直接 `return`），绝不执行 SQL、绝不生成 `IN ()`**。全部经 `withStatement` 执行（内部已 `defer { sqlite3_finalize(statement) }`，闭包内不再 finalize）；`Store+Deletion.swift` 顶部已有 `import SQLite3`，不使用 `Store+Tasks.swift` 的 `private bindText`（本文件 SQL 全部只绑定 `Int64`，不需要文本绑定）。
 
 性能设计：对 N 个删除目标（典型 200–500）：
 
@@ -1611,7 +1899,7 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 - CLI 不自动备份的原因：CLI 面向 Agent 与脚本，若每次 `delete` 都在库旁写文件，会破坏脚本对目录内容、`status.taskCount` 之外可预期文件集合的预期，并绕过桌面统一的「确认弹窗 + 自动备份保留 20 份」交互语义。`makeDeleteSafetyBackup` 虽设计为 `public`（便于测试与将来可选开放），但本任务只由桌面删除流程自动调用；CLI 用户/Agent 可在重大清理前显式执行 `lovelife backup --to <目录>`（既有命令）获得同样一致性的手动备份。
 - **不扩展 `applyBatch` / `BatchOperation` 的理由**：`Models.swift` 禁改，且 `BatchRequest` 现有 6 种操作有明确的 `dryRun` 计划模式、`bestEffort` 部分提交与逐项 `expectedRevision` 冲突矩阵；把不可恢复的物理删除塞进去会让 `dryRun` 与 `atomic/bestEffort` 语义复杂化，也扩大 `invalid_batch` 面。独立 `delete <id> [<id>...]` 只有「单事务全成或全败」一种模式，配合缺失 `not_found` 整批回滚，语义最适合人工确认后的精确清理。
 - **Agent 安全清理步骤（写入 `docs/architecture.md` 与 `README.md`）**：
-  1. 先用只读命令核对范围：`lovelife --json list` 或 `list-tasks <listID>` / `day` / `week` 等获取候选 ID，必要时对每个关键 ID 用 `lovelife --json task <id>` 核对标题与归属（可用 `--fields` 最小投影减少外发字段）。
+  1. 先用只读命令核对范围：`lovelife --json list` 或 `list-tasks <listID>` / `day` / `week` 等获取候选 ID，必要时对每个关键 ID 用 `lovelife --json task <id>` 核对标题与归属。注意 **`task`、`list`、`list-tasks` 不支持 `--fields`**（传了报 `usage` exit 2）；只有 `day`/`week`/`month`/`range`/`overdue` 支持 `--fields`（最小投影示例 `--fields id,title`），需要投影减少外发字段时改用这些计划查询命令。
   2. 向主公/用户展示拟删的显式 ID 与标题清单并取得明确确认，由调用方（Agent 或脚本）自行收集这些**已确认的显式 ID**。
   3. 用参数数组方式调用（不拼接未转义 shell 字符串）：`["--json", "delete", id1, id2, ...]`（`--json` 放命令名前或后均可；ID 全为纯数字正整数时无需 `--`，若担心歧义统一写 `["--json", "delete", "--", id1, ...]` 亦可，多位置参数在 `--` 后同样支持）。
   4. 检查进程退出码必须为 `0` 且解析 stdout 数组核对返回的 ID 集合与预期完全一致；若 exit 为 `2` 且 stderr `error` 为 `not_found`，说明**整批一个都没删**，不要循环逐个盲目重试——先用 `list`/`task` 重新读取哪些 ID 已不存在（可能已被外部并发删除），向用户更新说明后，用更新后的显式 ID 清单重新发起一次删除；exit `3`（`storage_unavailable`）同样整批未删，先排查锁/权限再重读重试。
@@ -1679,6 +1967,8 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 3. **预验证抓到并已解决的真实边界（批内自引用 RESTRICT 行序陷阱）**：第一轮冒烟中，批内行 `PChild` 的 `parent_task_id` 指向同批被删的 `P1` 且未清 `PChild` 自身外键时，`PRAGMA foreign_key_check` 在 `DELETE` 前为空（终态无违规），但 `DELETE FROM tasks WHERE id IN (...)` 仍抛 `FOREIGN KEY constraint failed`（`storageUnavailable`）。原因：SQLite `ON DELETE RESTRICT` 在单条 `DELETE` 内按行扫描即时触发，删到 `P1` 时 `PChild` 可能尚未删到。已在 `Store+Deletion.deleteTaskRows` 中落地修复（删行前先把本批待删行自身的 `week_goal_id`/`parent_task_id` 置 NULL，不增 `revision`、不动存活行），重跑全部 16 测试与冒烟全绿。
 4. **CLI `90` 与 `85` 脚本预验证**：`90` 脚本全文通过 `sh -n` 与内嵌 Python `compile()` 检查；在基线 `lovelife` 上运行 `90` 实测 **exit 1（红）**；用链接同一批真实 Core 实现但模拟新 CLI 参数/JSON/帮助行契约的临时 `/tmp` 包装器运行 `90`，实测 **exit 0** 并输出 `LL #23 batch delete CLI checks passed.`；将 `85` 仅第 78 行按本文规定改为 `expect_err 2 not_found delete 999991 999992` 后在同一模拟新契约 CLI 上运行，实测 **exit 0 全绿**。预验证日志保存在仓库外 `/tmp/ll23-doc-repro/precheck/`（`ll23-pkg-full-test.log`、`ll23-pkg-cycle2check-test.log`、`ll23-core-smoke-run.log`）。
 
+5. **本轮审阅修订对预验证说明的补充（R12）**：按审阅裁决在 `90` 的 `usage` 负例矩阵中 `expect_err 2 usage delete 1 --clear-notes` 之后新增一行 `expect_err 2 usage delete 1 --fields id`（纯 CLI 参数负例：`--fields` 不在 `TaskCommands.valueFlags` 白名单内，`allow(options, values: [])` 直接报 `usage` exit 2、stdout 空、零写库）。该新增行属于纯参数校验、不改变 Core 签名与任何业务实现，因此不新增第 17 个 Swift 测试、`swift test` 预期总数仍为 62 + 16 = **78**；第一阶段预验证实测（全绿 `90` 与全绿 `85`）跑的是加该行之前的同版脚本其余断言，实现阶段 Task 6 会对包含这一行的完整新版 `90` 实跑红绿与 `Scripts/check.sh` 全量验证。
+
 ### 9.2 CLI 验收脚本 `Scripts/check.d/90-task-delete-batch.sh`
 
 - 编号选择：现有 `Scripts/check.d/` 编号为 `10, 20, 30, 40, 60, 70, 80, 85`（无 `90`），`Scripts/check.sh` 通过 `Scripts/check.d/*.sh` 字典序 glob 自动执行，`90` 排在 `85` 之后、独立临时库互不干扰；`90` 设为可执行（`chmod +x`），POSIX `sh`、`set -eu`，不在脚本内使用 bash 数组，解析 JSON 数组统一用 `/usr/bin/python3`（`jget` 辅助）。
@@ -1686,7 +1976,7 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
   1. `--help` 精确包含 `delete <id> [<id>...]`（`grep -F`），`--json version` 仍为 `0.1.0`。
   2. 单 ID `--json` 返回对象（非数组）且字段等于删除前快照、文本模式输出精确单行 `已删除 #<id> <title>`、删后 `task` 报 `not_found`。
   3. 多 ID 非排序输入 `delete id3 id1 id2`：JSON 数组长度 3、顺序精确 `id3, id1, id2`、快照标题匹配、被删 ID `task` 全 `not_found`、未选任务保留；多 ID 非 JSON 文本逐行精确匹配。
-  4. 重复 ID `delete x x x` 返回长度 1 数组、`taskCount` 只减 1；参数 `usage` 负例矩阵（0 参数、`abc`、`1.5`、溢出、`-1`、`-- ""`、混合 `999999 abc` 证明语法错误优先、`--unknown-flag`、`--title`、`--notes`、`--clear`、`--clear-notes`）全部 exit 2 `usage`、stdout 0 字节、stderr 单行且执行前后任务数与内容完全不变。
+  4. 重复 ID `delete x x x` 返回长度 1 数组、`taskCount` 只减 1；参数 `usage` 负例矩阵（0 参数、`abc`、`1.5`、溢出、`-1`、`-- ""`、混合 `999999 abc` 证明语法错误优先、`--unknown-flag`、`--title`、`--notes`、`--clear`、`--clear-notes`、`delete 1 --fields id`（`--fields` 不是 `delete` 的合法 flag））全部 exit 2 `usage`、stdout 0 字节、stderr 单行且执行前后任务数与内容完全不变。
   5. `not_found` 严格回滚矩阵：`delete 999999`、`delete 0`、`delete 999991 999992`、`delete -- -1`、存在 ID 与 `999999` 前后混排、`[a, 0]`、混入已删 ID——每次均 exit 2 `not_found`、stdout 空、目标行 JSON 与删除前逐字节相同、存活关联行 `weekGoalID` 与 `revision` 不变、`task_events` 总行数不变。
   6. 批量解除关联与非干扰：存活 `goal_changed`/`parent_changed` 事件 `oldValue` 与 `revision +1/+2` 正确、批次内互指行正常删除、存活关联任务不物理删除、清单/复盘/数字/`user_version` 不变、`integrity_check = ok`、`foreign_key_check` 为空。
   7. 手动 `backup --to` 文件名仍为 `LoveLife-*.sqlite` 而非 `LoveLife-AutoDelete-*`，`restore --from` 成功（守护 `writeBackup` 重构）。
@@ -1695,9 +1985,140 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 ### 9.3 桌面 GUI 验收硬性规则（不用单元测试冒充 UI 证据）
 
 - 遵守根 `AGENTS.md`：桌面无独立测试 target（不改 `Package.swift`），采用「`swift build --product LoveLifeDesktop` + `Scripts/build-app.sh` 编译门禁 + 隔离临时库真实桌面交互核对清单 + 截图证据」。
-- **真实事件铁律（源于 §3.3 H0 教训）**：被测对象本身的触发——详情「删除任务…」按钮、多选摘要「删除 N 个任务…」按钮、右键菜单与菜单项点击、Shift/⌘ 点击行（含点击标题文字区域）、`⌘A`/`Esc`/`⌘R` 键盘、弹窗「取消」「永久删除」与 Esc——**必须使用 `CGEvent`（投递 `.cghidEventTap`）或系统级真实键盘事件驱动，并用数据库/`lovelife` CLI/AX 树变化核对结果**。`AXPress` 只允许用于准备侧栏导航或把窗口调整到前置等准备动作，严禁用 `AXPress` 点击被测删除按钮/菜单项来冒充「鼠标可点」证据（`AXPress` 绕过 `hitTest`）。
-- 启动隔离：一律使用本工作区 `Scripts/build-app.sh` 构建的 `.build/LoveLife.app`（或 `swift build` 产出的桌面可执行文件）配合独立临时 `LOVELIFE_DATA_DIR` 与虚构任务启动，例如 `LOVELIFE_DATA_DIR="$TMP_DATA" .build/LoveLife.app/Contents/MacOS/LoveLifeDesktop`（直接以子进程启动确保环境变量必达且不通过 LaunchServices 复用已有实例；若用 `open` 必须 `open -n --env LOVELIFE_DATA_DIR="$TMP_DATA" .build/LoveLife.app` 并在启动后核对进程环境/数据文件只落在临时目录）。**绝不启动、激活、`kill` 或操作 `/Applications/LoveLife.app` 及其进程，绝不读写默认日常库**。
-- 截图：只用非交互 `screencapture -x -o -l <windowID>`（窗口号从 `CGWindowListCopyWindowInfo` 按测试进程 PID 精确取）或 `screencapture -x -R<x,y,w,h>`，严禁 `-W`（会交互等待导致挂起）。截图只含虚构数据，存于仓库外 `$SHOT_DIR`，挑选代表性脱敏虚构截图用于 Draft PR 正文「界面实际效果」节（若按仓库规则不便把图片文件提交进仓库，可在 PR 正文说明截图存放路径与实测核对结果，不把临时二进制图片塞进 Git）。
+
+桌面与根因证据的三层边界（两份文档统一如实口径）：① **基线根因复现证据已齐**：在解锁会话中对未改动的基线 App 用隔离临时库完成了真实鼠标/键盘事件、AX 读取、`NSWindow.sendEvent` spy、纯坐标 `hitTest` 与 `hitTest` 单变量可逆替换实验及截图 00–21（详见 §3）；② **小样验证边界**：`List` `.listStyle(.plain)` 卡片小样（模式 6）已编译并验证卡片内输入框与单个按钮可真实点击，窗口根确认弹窗小样只验证了**同步提交与简化绑定 setter**，模式 6 只证明基础卡片容器可行、小样弹窗未验证生产的异步 `Task` 闭包、值类型快照传参与生产完整 `TaskDetailView` 多控件矩阵；③ **完整桌面补丁整窗 GUI 复核尚未完成**：因当时桌面锁屏，完整桌面补丁的整窗真实事件矩阵**尚未实测通过**，必须在第二阶段实现后、屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时跑通 D 子清单、R 子清单与 G01–G39 全部真实事件核对，未跑通前不得写成已实测通过。
+
+- **真实事件铁律（源于 §3.3 H0 教训）**：被测对象本身的触发——详情「删除任务…」按钮、多选摘要「删除 N 个任务…」按钮、右键菜单与菜单项点击、Shift/⌘ 点击行（含标题文字区域）、`⌘A`/`Esc`/`⌘R` 键盘、弹窗「取消」「永久删除」与 Esc——**必须使用 `CGEvent`（投递 `.cghidEventTap`，鼠标 `clickState` 显式为 1）或系统级真实键盘事件驱动**，并用数据库/CLI/AX 树变化核对结果。`AXPress` 只允许用于准备侧栏导航等非被测准备动作，或 G38-b 专门验证「`AXPress` 不继承鼠标残留修饰键」的负面对照（不作为按钮鼠标可点证据），严禁用 `AXPress` 点击被测删除按钮/菜单项冒充鼠标可点。
+- 启动与 PID 捕获统一规则（与实施计划 Step 11.2 逐字同一套代码块）：直接以子进程启动本工作区构建出的可执行文件并取 `$!` 作为精确 PID，不用 LaunchServices 复用实例或进程名模糊匹配，并立即断言 `ps` 输出命令路径精确等于 `$APP_EXEC` 且数据库落在临时 `LL_DATA_DIR`：
+
+```sh
+# 环境准备与构建：
+Scripts/build-app.sh
+APP_BUNDLE="$PWD/.build/LoveLife.app"
+APP_EXEC="$APP_BUNDLE/Contents/MacOS/LoveLifeDesktop"
+test -x "$APP_EXEC"
+case "$APP_EXEC" in /Applications/*) exit 1 ;; esac
+
+LL_ROOT_TMP="$(mktemp -d /tmp/ll23-gui-accept.XXXXXX)"
+LL_DATA_DIR="$LL_ROOT_TMP/data"
+LL_SHOT_DIR="$LL_ROOT_TMP/shots"
+mkdir -p "$LL_SHOT_DIR"
+export LOVELIFE_DATA_DIR="$LL_DATA_DIR"
+export LL_DATA_DIR LL_SHOT_DIR LL_ROOT_TMP
+export LL_CLI="$PWD/.build/debug/lovelife"
+
+# 启动前先用隔离库 CLI 写入固定虚构种子数据（30 条收集箱 + 日计划 + 周目标 + 复盘与数字）：
+for i in $(seq 1 30); do "$LL_CLI" --json add "收集箱虚构 $i" >/dev/null; done
+"$LL_CLI" --json add "日计划虚构甲" --date 2027-06-10 >/dev/null
+"$LL_CLI" --json add "周目标虚构A" >/dev/null
+"$LL_CLI" --json review-set week 2027-06-07 "虚构周复盘保留" >/dev/null
+"$LL_CLI" --json number-set week 2027-06-07 keepnum 7 >/dev/null
+
+# 直接以子进程启动本工作区 .app 可执行文件并取精确 $!（直接子进程启动并取 $! 精确 PID，不靠进程名模糊匹配）：
+LOVELIFE_DATA_DIR="$LL_DATA_DIR" "$APP_EXEC" &
+LL_PID=$!
+export LL_PID
+sleep 3
+ps -ww -p "$LL_PID" -o command=
+ACTUAL_CMD=$(ps -ww -p "$LL_PID" -o command= | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+test "$ACTUAL_CMD" = "$APP_EXEC"
+test -f "$LL_DATA_DIR/LoveLife.sqlite"
+"$AXQ_BIN" setsize "$LL_PID" 80 60 1120 700
+```
+
+启动后切换或重启测试实例（含 G06 换临时库、G32 重启持久化）一律复用以下前台终止与重拉代码块，绝不按进程名批量杀进程、绝不触碰任何其他路径的进程（若换全新空库，后续按 `LOVELIFE_DATA_DIR` 用 `$LL_CLI` 重新造数后重启或按 `⌘R`）：
+
+```sh
+OLD_CMD=$(ps -ww -p "$LL_PID" -o command= | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+test "$OLD_CMD" = "$APP_EXEC"
+kill -TERM "$LL_PID"
+i=0
+while [ "$i" -lt 30 ] && kill -0 "$LL_PID" 2>/dev/null; do
+  sleep 0.2
+  i=$((i + 1))
+done
+LL_DATA_DIR="$(mktemp -d /tmp/ll23-gui-data.XXXXXX)"
+export LL_DATA_DIR
+export LOVELIFE_DATA_DIR="$LL_DATA_DIR"
+LOVELIFE_DATA_DIR="$LL_DATA_DIR" "$APP_EXEC" &
+LL_PID=$!
+export LL_PID
+sleep 3
+ACTUAL_CMD=$(ps -ww -p "$LL_PID" -o command= | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+test "$ACTUAL_CMD" = "$APP_EXEC"
+test -f "$LL_DATA_DIR/LoveLife.sqlite"
+# 之后同一 shell 中后续 gcheck.py（g）调用自动读取新的 LL_PID 环境变量：
+"$AXQ_BIN" setsize "$LL_PID" 80 60 1120 700
+```
+
+- 隔离红线：一律只用本工作区 `Scripts/build-app.sh` 构建的 `.build/LoveLife.app` 配合独立临时 `LOVELIFE_DATA_DIR` 与虚构数据。绝不启动、激活、`kill`、点击或操作 `/Applications/LoveLife.app` 及其进程（激活非测试 App 进行非前置对照时只允许激活系统 `Finder`），绝不读写默认日常库。
+- 锁屏与点击保护：任何鼠标/键盘投递前都先检查屏幕未锁（`gui_driver` 内部每次投递前自检 `CGSSessionScreenIsLocked`，非未锁即退出码 4 且不投递）；点击点最上层 `layer == 0` 窗口 owner 必须等于测试 PID。
+- `gui_driver` 关键投递与锁屏自检代码（与实施计划中的完整源码逐字对应）：
+
+```swift
+// 以下函数与 key 分支摘自本计划/设计所列 gui_driver.swift 完整源码（逐字对应；所有鼠标 down/up 走同一个 postMouse，所有键盘事件走 postKeyEvent）
+func isScreenLocked() -> Bool {
+    guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+    guard let v = d["CGSSessionScreenIsLocked"] else { return false }
+    if let n = v as? NSNumber { return n.intValue != 0 }
+    if let b = v as? Bool { return b }
+    return true
+}
+
+func guardScreenUnlocked() {
+    if isScreenLocked() {
+        FileHandle.standardError.write("ABORT_SCREEN_LOCKED screen is locked, no event posted\n".data(using: .utf8)!)
+        exit(4)
+    }
+}
+
+func postKeyEvent(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
+    guardScreenUnlocked()
+    let ev = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+    ev.flags = flags
+    ev.post(tap: .cghidEventTap)
+}
+
+func postMouse(_ type: CGEventType, _ pt: CGPoint, _ button: CGMouseButton, _ flags: CGEventFlags) {
+    guardScreenUnlocked()
+    let src = CGEventSource(stateID: .hidSystemState)
+    let ev = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: pt, mouseButton: button)!
+    ev.setIntegerValueField(.mouseEventClickState, value: 1)
+    ev.flags = flags
+    ev.post(tap: .cghidEventTap)
+}
+
+case "key":
+    guard args.count >= 4, let code = UInt16(args[3]) else { exit(2) }
+    guardScreenUnlocked()
+    activatePid(pid)
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        FileHandle.standardError.write("ABORT_KEY frontmost mismatch\n".data(using: .utf8)!)
+        exit(3)
+    }
+    let flags = parseFlags(args.dropFirst(4))
+    if flags.contains(.maskShift) {
+        postKeyEvent(56, true, [.maskShift])
+    }
+    if flags.contains(.maskCommand) {
+        postKeyEvent(55, true, flags)
+    }
+    usleep(40_000)
+    postKeyEvent(CGKeyCode(code), true, flags)
+    usleep(40_000)
+    postKeyEvent(CGKeyCode(code), false, flags)
+    if flags.contains(.maskShift) {
+        postKeyEvent(56, false, flags.subtracting(.maskShift))
+    }
+    if flags.contains(.maskCommand) {
+        postKeyEvent(55, false, [])
+    }
+    usleep(150_000)
+    print("KEY_OK code=\(code) flags=\(flags.rawValue)")
+```
+
+
+- 截图：只用非交互 `screencapture -x -o -l <windowID>`（窗口号按测试 PID 精确取）或 `-R`，严禁 `-W`。截图只含虚构数据，存于仓库外 `$LL_SHOT_DIR`，不入 Git；Draft PR 按仓库先例在正文说明截图目录与协调者跟踪事项附件，不提交二进制截图文件。
 
 ## 10. 负责文件白名单（实现阶段硬边界）
 
@@ -1708,12 +2129,12 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 | 路径 | 内容与说明 |
 | --- | --- |
 | `Sources/LoveLifeCore/TaskSelectionState.swift` | `public struct TaskSelectionState` 纯值状态机（仅 `import Foundation`） |
-| `Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift` | `TaskSelectionSummaryView` 多选摘要与批量删除入口视图（`List` `.listStyle(.plain)` 容器） |
+| `Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift` | `TaskSelectionSummaryView` 多选摘要与批量删除入口视图（`List` `.listStyle(.plain)` + `.scrollContentBackground(.hidden)` 容器） |
 | `Tests/LoveLifeCoreTests/BatchDeletionTests.swift` | `BatchDeletionTests` 10 个 Swift Testing `@Test` 函数 |
 | `Tests/LoveLifeCoreTests/TaskSelectionStateTests.swift` | `TaskSelectionStateTests` 6 个 Swift Testing `@Test` 函数 |
 | `Scripts/check.d/90-task-delete-batch.sh` | CLI 多 ID 删除与回归验收脚本（编号 **90**，`chmod +x`，POSIX `sh`） |
 
-### 允许修改源码与脚本（11 个）
+### 允许修改源码与脚本（12 个）
 
 | 路径 | 允许修改范围（超出范围即违规） |
 | --- | --- |
@@ -1722,23 +2143,24 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 | `Sources/LoveLifeCore/PlannerService+Backup.swift` | 提取 `internal writeBackup(toDirectory:fileNamePrefix:)` 与 `private reserveBackupFile(..., fileNamePrefix:)`、`removeEmptySidecars`；公开 `makeBackup` 委托 |
 | `Sources/LoveLifeCLI/CLI+Tasks.swift` | 仅替换 `case "delete"` 分支；不改 `commands`/`valueFlags`/`booleanFlags`/其他命令 |
 | `Sources/LoveLifeCLI/LoveLifeCLI.swift` | 仅替换 `usage` 字符串内 `delete` 帮助行；严禁改第 4 行 `private let version = "0.1.0"` 与 `main` |
-| `Sources/LoveLifeDesktop/PlannerStore.swift` | 多选状态、`selectTask` 加载态/清旧详情与 `performDetailLoad`、`refresh` 修剪、`select` 收敛、删除请求/确认/取消、`displayTitle(for:)`；`deleteTask(id:)` 签名保留 |
-| `Sources/LoveLifeDesktop/TaskDetailView.swift` | 根改 `List` `.listStyle(.plain)` 卡片行；删除入口移入 `statusSection` 独立 `Divider` 行；移除详情内 `.confirmationDialog` 与 `deleteSection`，改调 `requestDeleteConfirmation` |
-| `Sources/LoveLifeDesktop/TaskRowView.swift` | 去标题 `.textSelection(.enabled)`、多选高亮、修饰键点击、右键删除菜单与右键桥/修饰键 tracker 私有辅助、多选 >1 禁用重排/勾选/右键非删除写项、行级 `⌘A`/`Esc` |
-| `Sources/LoveLifeDesktop/PlannerView.swift` | `inspectorContent` 分支（多选摘要/加载/匹配详情/重试）、`NavigationSplitView` 根唯一 `.confirmationDialog`、工具栏「显示详情」多选兼容 |
-| `Sources/LoveLifeDesktop/PeriodPlanView.swift` | 仅 `PeriodTaskRow` 展开「关联日行动」行 `.contextMenu`（`查看详情` + `删除任务…` 单条）；主周/月行已复用 `TaskRowView` |
+| `Sources/LoveLifeDesktop/PlannerStore.swift` | 多选状态、`openRelatedTaskDetail`/`batchDeleteTargetIDs`/`reconcileListSelectionDetail` 统一收敛、`selectTask` 清旧详情、`refresh() async -> Bool`、`select(_:)` 状态清空与先关弹窗、`resetAfterBackupRestore`、`confirmPendingDelete(items:)` 参数快照、`requestDeleteConfirmation`/`cancelPendingDelete`；**删除**原 `deleteTask(id:)` 桌面包装方法（Core `PlannerService.deleteTask(id:)` 保留） |
+| `Sources/LoveLifeDesktop/TaskDetailView.swift` | 根改 `List` `.listStyle(.plain)` + `.scrollContentBackground(.hidden)` 卡片行；删除入口移入 `statusSection` 独立 `Divider` 行；移除详情内 `.confirmationDialog` 与 `deleteSection` 改调 `requestDeleteConfirmation(ids: [task.id])`；关联日行动与子任务标题按钮改调 `openRelatedTaskDetail(id:)` |
+| `Sources/LoveLifeDesktop/TaskRowView.swift` | 去标题 `.textSelection(.enabled)`、多选高亮、`consumeClickModifiers()` 与 `startMonitoringIfNeeded()`、`RowContextBridge` 右键选中桥与多选菜单、归档菜单项标题 `删除任务…（已归档只读）`、多选 >1 禁用重排/勾选/非删除写项、行级 `⌘A`/`Esc` |
+| `Sources/LoveLifeDesktop/PlannerView.swift` | `inspectorContent` 分支（多选摘要/加载/匹配详情/重读/空态）、`NavigationSplitView` 根唯一 `.confirmationDialog`（快照传参 `confirmPendingDelete(items:)`）、工具栏「显示详情」多选兼容、三处调用 `store.refresh()` 的「重试」按钮文字改为「重新读取」 |
+| `Sources/LoveLifeDesktop/PeriodPlanView.swift` | `PeriodTaskRow` 展开「关联日行动」按钮点击与右键「查看详情」改调 `openRelatedTaskDetail(id:)`，并加 `.contextMenu` 单条 `删除任务…`；主周/月行复用 `TaskRowView` |
 | `Scripts/check.d/85-task-delete.sh` | 仅限第 78 行由 `expect_err 2 usage delete 1 2` 改为 `expect_err 2 not_found delete 999991 999992`，其余零改动 |
+| `Sources/LoveLifeDesktop/ProtectionMenuView.swift` | 仅限恢复状态清理调用 `store.resetAfterBackupRestore()`、备份/恢复菜单按钮与恢复确认按钮禁用条件、恢复弹窗路径/忙碌守卫的非静默 `notice` 错误提示；不改其他逻辑 |
 
 ### 允许修改文档（6 个，含本任务 2 份）
 
 | 路径 | 允许修改范围 |
 | --- | --- |
-| `README.md` | 更新删除/多选/右键/批量 CLI 用法与自动备份说明（第 25 行附近旧「详情面板底部」与「循环逐个 `delete`」描述改为新契约；第 48 行 `62` 改为实现后 `swift test` 实测值；保留 `0.1.0` 版本号与其他内容） |
-| `docs/architecture.md` | 公开接口表「删除」行补 `deleteTasks(ids:)` 严格原子契约、「本地保护」行补 `makeDeleteSafetyBackup` 说明；备份与恢复小节补自动备份目录/前缀/20 份/0700/0600/自洽单文件/fail closed；CLI 命令表「删除」行改 `delete <id> [<id>...]`；`not_found` 行补批量缺失整批回滚；批量确认小节明确 `applyBatch` 不含 `delete` 的原因与 Agent 用法；保持 18 个 `PlannerError` 映射说明不变 |
-| `docs/roadmap.md` | 顶部与相关段落 `swift test` 测试数按实现后实测值回填、补 #23 增量交付与验收证据记录（不夸大未验证项、不改其他待办状态口径、不改版本号） |
-| `docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md` | 仅在文件头部状态引用块增加一行「扩展说明（2027-01-02，LL #23）」链接本任务新设计并注明右键删除/多选批量删除/详情入口位置与容器口径由本设计扩展，**不篡改任何历史验收记录与「实现与偏差记录」正文** |
-| `docs/superpowers/specs/2027-01-02-lovelife-task-delete-ux-batch-design.md` | 本设计文档：实现阶段仅在末尾新增「实现与偏差记录（日期回填）」一节记录实测偏差（若有），契约若需变更须先经协调者同意并同步实施计划 |
-| `docs/superpowers/plans/2027-01-02-lovelife-task-delete-ux-batch-plan.md` | 本实施计划：实现阶段把已完成的 `- [ ]` 改为 `- [x]` 并回填各 Cycle 真实红绿命令输出与测试实测数，不改契约内容（变更须走审阅） |
+| `README.md` | 按设计/计划的 README 回写精确约定更新第 25 行附近删除/右键/多选与多 ID CLI 说明、写入桌面与 CLI 备份边界两句原文、第 48 行附近测试数改为实测值并补 `90` 子脚本说明；`0.1.0` 版本号与其余段落不变 |
+| `docs/architecture.md` | 更新 `@discardableResult` 原句为含 `deleteTasks`/`makeDeleteSafetyBackup` 的确定句；模型/职责说明补 `TaskSelectionState` 纯值选择模型说明；公开接口表补 `deleteTasks(ids:)` 与 `makeDeleteSafetyBackup`；备份小节补自动备份目录/前缀/20 份/整库回滚语义；CLI 表「删除」行改 `delete <id> [<id>...]`；`not_found` 行补批量缺失整批回滚；明确 `applyBatch` 不含 `delete` 与 `--fields` 仅适用 `day/week/month/range/overdue`；保持 18 个 `PlannerError` 映射与 0.1.0 不变 |
+| `docs/roadmap.md` | 仅更新当前状态描述（第 3 行附近「当前自动验收为 62 项 Swift 测试」改为本次实测值，预期 78）并在新增 #23 增量交付记录中写明当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`（现有子脚本为 `10`–`85` 加新增 `90`）；第 29、50 行属于 #18 历史交付/返修实测记录，保留当时 `62` 项与当时子脚本范围不改写，不改动其他待办状态口径 |
+| `docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md` | 仅在头部状态引用块加一行扩展说明（含指定扩展取代文案）链接本任务设计，不改动历史正文与历史验收记录 |
+| `docs/superpowers/specs/2027-01-02-lovelife-task-delete-ux-batch-design.md` | 本设计文档：实现阶段仅在末尾新增「实现与偏差记录」节记录实测偏差与实测数据（若有），契约变更须先经协调者同意并同步实施计划 |
+| `docs/superpowers/plans/2027-01-02-lovelife-task-delete-ux-batch-plan.md` | 本实施计划：实现阶段把已验证通过的 `- [ ]` 改为 `- [x]` 并回填真实红绿输出与测试实测数，不改契约内容 |
 
 ### 只读禁改（明确清单及原因）
 
@@ -1767,7 +2189,6 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 | `LoveLifeCLI.swift 中的 `private let version = "0.1.0"` 行` | 版本常量行禁改（允许修改仅限同文件 `usage` 字符串的 `delete` 行） |
 | `根目录、`Sources/LoveLifeCore/`、`Sources/LoveLifeCLI/`、`Sources/LoveLifeDesktop/` 的 `AGENTS.md`` | 协作原则文件，本任务不改变原则与目录职责，无需修改 |
 | `Sources/LoveLifeDesktop/SidebarView.swift` | 侧栏结构不改；「本机保护」入口沿用 |
-| `Sources/LoveLifeDesktop/ProtectionMenuView.swift` | 恢复后清理逻辑不改；由 `refresh` 修剪多选兼容 |
 | `Sources/LoveLifeDesktop/GoalPickerView.swift` | 周目标选择弹窗不改 |
 | `Sources/LoveLifeDesktop/ReviewEditorView.swift` | 复盘编辑器不改（行级修饰键 tracker 不干扰复盘输入） |
 | `Sources/LoveLifeDesktop/NumbersEditorView.swift` | 数字编辑器不改 |
@@ -1780,7 +2201,33 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 | `Sources/LoveLifeDesktop/DayPlanView.swift` | 已核实零改动即可生效：既有 `TaskRowView(task:scope:orderedIDs:originalWeekKey:)` 传参已足够，外层含 `ReviewEditorView` 不改可避免任何复盘键盘冲突 |
 | `所有 `.sqlite*` 数据库文件、备份文件与截图产物` | 不入库、不 `git add`；测试与截图全部在仓库外临时目录 |
 
-白名单规模汇总：**允许新建 5 个、允许修改源码与脚本 11 个、允许修改文档 6 个**（合计 22 个允许路径）。与启动预估相比，经源码核实把 `InboxView.swift`、`ListTasksView.swift`、`DayPlanView.swift` 收敛到「只读禁改（已足够）」（原因见 §4.6），缩小改动面；此点提请协调者审阅确认。
+白名单计数核对式：23 = 5 新建 + 12 源码/脚本 + 6 文档（即新建 5 个、修改源码与脚本 12 个、修改文档 6 个，共 23 个允许路径）
+
+白名单规模汇总：**允许新建 5 个、允许修改源码与脚本 12 个、允许修改文档 6 个**（合计 **23** 个允许路径，即 5 + 12 + 6 = 23）。经审阅定稿：`InboxView.swift`、`ListTasksView.swift`、`DayPlanView.swift` 已核实零改动足够而列入只读禁改；`Sources/LoveLifeDesktop/ProtectionMenuView.swift` 按审阅 B5 移入允许修改（仅限恢复状态清理调用、菜单/确认按钮禁用条件与非静默恢复守卫提示，用于恢复后清理多选/待删弹窗/在途详情加载）。
+
+文档回写的公共精确口径（与实施计划 Step 10.1 逐字相同）：
+
+文档回写的精确公共口径（README、`architecture.md` 与 #20 注记共用以下定句，Plan Step 10.1 与本表一致执行）：
+
+- README 删除与备份说明必须把桌面和 CLI 明确拆成两句（紧接删除/多选说明后原样写入）：「桌面所有永久删除均有确认弹窗并在删除前自动备份（恢复为整库回滚）。」「CLI `delete` 为供脚本/Agent 使用的非交互命令，不弹确认也不自动写备份，重要批量清理前请先执行 `lovelife backup`。」同时把第 25 行旧的「详情面板底部」与「循环逐个 `delete`」改为详情「状态与时间」区/右键删除、Shift/⌘ 多选与当前列表 `⌘A`、多 ID `delete <id> [<id>...]` 严格原子契约（任一缺失 `not_found` 整批回滚），`0.1.0` 版本号不改。
+
+- `architecture.md`：将 `docs/architecture.md` 第 26 行那句「以下方法均属于 public actor PlannerService；add、reschedule 与 deleteTask 带 discardableResult」（原文已核对：`docs/architecture.md` 第 26 行）整句替换为下面这一行精确 Markdown 文本：
+
+```markdown
+以下方法均属于 `public actor PlannerService`；`add`、`reschedule`、`deleteTask`、`deleteTasks` 与 `makeDeleteSafetyBackup` 带 `@discardableResult`。
+```
+
+- `architecture.md`：在 Core 模型/职责说明处补一句：`TaskSelectionState` 是仅依赖 Foundation 的纯值选择模型（持有选中 ID 集合与范围选择锚点），不含 SwiftUI、SQLite 或 `PlannerService` 写规则。
+
+- `architecture.md` 删除空数组契约写「`deleteTasks(ids: [])` 返回 `[]`、零业务数据写入（不写任务与事件行）」，CLI 说明中 `--fields` 适用范围写准：`task`/`list`/`list-tasks` 不支持 `--fields`，只有 `day`/`week`/`month`/`range`/`overdue` 支持 `--fields`（示例 `--fields id,title`）。
+
+- #20 设计（`docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md`）仅在头部状态引用块新增下面一行完整 Markdown 文本（说明句遵循审阅定稿措辞）：
+
+```markdown
+> - 扩展说明（2027-01-02，LL #23）：本文桌面详情删除入口位置、详情滚动容器、确认弹窗挂载方式及右键菜单/多选范围口径均由该设计（[LL #23 设计文档](2027-01-02-lovelife-task-delete-ux-batch-design.md)，文件名 `2027-01-02-lovelife-task-delete-ux-batch-design.md`）扩展取代；历史验收记录正文保持不变。
+```
+
+- `roadmap.md`：仅更新当前状态描述（第 3 行附近「当前自动验收为 62 项 Swift 测试」改为本次实测值，预期 78）并在新增 #23 增量交付记录中写明当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`（现有子脚本为 `10`–`85` 加新增 `90`）；第 29、50 行属于 #18 历史交付/返修实测记录，保留当时 `62` 项与当时子脚本范围不改写，不改动其他待办状态口径。
 
 ## 11. 交付后运营收尾（由 Siri 执行，不属于 Worker 代码任务）
 
@@ -1799,8 +2246,8 @@ JSON 编码统一走 `CLIOptions.write` → `writeStatic`：`JSONEncoder.outputF
 | `TaskDetailView` 改 `List` 后默认行高/分隔/insets 与旧卡片视觉略有差异，或列表行内出现选中色 | 外观小偏差 | `.listStyle(.plain)` + `.listRowSeparator(.hidden)` + `.listRowBackground(Color.clear)` + 显式 `listRowInsets`；隔离库真实截图核对 `1120×700` 与 `920×560` 两种窗口尺寸；只微调 insets 数值并记录偏差 |
 | macOS 27.3 特定 `PlatformGroupContainer` 行为在未来系统升级变化，或周/月 `DisclosureGroup` 内手势焦点边界 | 鼠标点击或右键选中偶发失效 | 已用 A/B 证明根因与容器替换有效；`TaskSelectionSummaryView` 同样用 `List`；GUI 验收硬性要求五类视图（含周/月 `DisclosureGroup` label 行与展开关联行动行）全部用真实鼠标点击逐项实测，不用 `AXPress` 替代 |
 | 多选状态与侧栏切换、`refresh`、`selectTask` 交互复杂导致状态不一致 | 高亮与详情不一致或空转圈 | `taskSelection` 变化收敛集中在 `PlannerStore` 少数方法内，配套纯状态机 6 项单元测试；`PlannerView` Inspector 分支显式覆盖多选摘要/加载/匹配详情/重试/空态五种分支；GUI 清单含外部 CLI 删选中项 + `⌘R`、多选中途切侧栏、弹窗开着按 `⌘R`/外部归档等场景 |
-| 自动备份目录被占为同名普通文件、权限不可写或磁盘满 | 无法生成安全备份 | fail closed 直接中止删除、0 写库，界面红字显示「删除前自动备份失败，已中止本次删除（未删除任何任务）：…」；GUI 清单用临时 `LOVELIFE_DATA_DIR` 下预先把 `Backups` 建成普通文件（或 `AutoDelete` 位置放同名文件）注入失败，实测确认目标任务仍在 |
+| 自动备份目录被占为同名普通文件、权限不可写或磁盘满 | 无法生成安全备份 | fail closed 直接中止删除、0 写库，主区横幅红字显示带磁盘空间与 `Backups/AutoDelete` 权限/同名文件排障指引的固定提示加技术原因（原选中与详情保留）；GUI 清单 G06 用临时 `LOVELIFE_DATA_DIR` 下预先把 `Backups` 建成普通文件注入失败，实测确认目标任务与选中状态保留 |
 | 备份清理误删用户手动备份或外部文件 | 数据保护文件丢失 | 只枚举专用 `Backups/AutoDelete` 目录（或显式传入的专用测试目录）顶层，限定完整前缀 `LoveLife-AutoDelete-` + `.sqlite` 后缀 + 普通文件非符号链接，保留前 20 份；测试 9 专门放手动前缀文件、符号链接、子目录与外部哨兵验证零误删 |
 | 大 `IN` 列表触发 SQLite 变量上限或拼 SQL 注入 | 大批量失败或安全问题 | 固定每 500 个 ID 分块、全部 `?` 占位 + `sqlite3_bind_int64` 绑定、ID 类型本身为 `Int64`；测试 8 覆盖 600 条跨分块场景并做 `integrity_check`/`foreign_key_check` |
 | 右键 `rightMouseDown` 监听与 `.contextMenu` 构建时序 | 菜单项标题 N 与实际删除目标不一致 | 菜单标题与动作共用 `contextDeleteTargetIDs` 纯计算函数，且 `handleRowRightClick` 同步在本地监听器内更新 `taskSelection`；GUI 清单专门测「先多选 3 项 → 右键其中 1 项 → 看菜单显示「删除 3 个任务…」→ 确认删 3 项」与「多选 3 项 → 右键第 4 行未选中项 → 菜单显示「删除任务…」且只删第 4 行」两组交叉场景 |
-| 多选行按 `Esc` 与弹窗/详情 `onExitCommand` 冲突 | Esc 误关详情或误清选择 | 行 `Esc` 仅在 `isFocused && selectedIDs.count > 1` 时返回 `.handled`；弹窗打开时键盘焦点在模态弹窗上由弹窗消费 Esc（基线实机已验证 Esc 只关弹窗，改窗口根后 GUI 复验确认 Inspector 不被连带关闭） |
+| 多选行按 `Esc` 与弹窗/详情 `onExitCommand` 冲突 | Esc 误关详情或误清选择 | 行 `Esc` 仅在 `isFocused && selectedIDs.count > 1` 时返回 `.handled`；`count <= 1` 行返回 `.ignored` 不跨子树触发详情 `.onExitCommand`（详情内 Esc 只由焦点在详情控件时触发）；弹窗打开时键盘焦点在模态弹窗上由弹窗消费 Esc（基线实测 Esc 只关弹窗，改窗口根后 G02 复验确认 Inspector 不被连带关闭） |
