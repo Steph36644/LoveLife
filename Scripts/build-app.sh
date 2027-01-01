@@ -2,10 +2,14 @@
 # Local, ad-hoc signed app for Finder or direct launch. No distribution signing.
 set -eu
 cd "$(dirname "$0")/.."
+
 swift build --product LoveLifeDesktop
 app=.build/LoveLife.app
-mkdir -p "$app/Contents/MacOS"
+[ "$app" = ".build/LoveLife.app" ]
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build --show-bin-path)/LoveLifeDesktop" "$app/Contents/MacOS/"
+
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -14,6 +18,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>LoveLife</string>
     <key>CFBundleDisplayName</key><string>爱生活</string>
     <key>CFBundleExecutable</key><string>LoveLifeDesktop</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -22,6 +27,28 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+
+src_icon="Assets/Icon/AppIcon-1024.png"
+icon_dir=".build/icon-build"
+iconset="$icon_dir/AppIcon.iconset"
+[ "$iconset" = ".build/icon-build/AppIcon.iconset" ]
+rm -rf "$iconset"
+mkdir -p "$iconset"
+
+sips -s format png -z 16 16 "$src_icon" --out "$iconset/icon_16x16.png" >/dev/null
+sips -s format png -z 32 32 "$src_icon" --out "$iconset/icon_16x16@2x.png" >/dev/null
+sips -s format png -z 32 32 "$src_icon" --out "$iconset/icon_32x32.png" >/dev/null
+sips -s format png -z 64 64 "$src_icon" --out "$iconset/icon_32x32@2x.png" >/dev/null
+sips -s format png -z 128 128 "$src_icon" --out "$iconset/icon_128x128.png" >/dev/null
+sips -s format png -z 256 256 "$src_icon" --out "$iconset/icon_128x128@2x.png" >/dev/null
+sips -s format png -z 256 256 "$src_icon" --out "$iconset/icon_256x256.png" >/dev/null
+sips -s format png -z 512 512 "$src_icon" --out "$iconset/icon_256x256@2x.png" >/dev/null
+sips -s format png -z 512 512 "$src_icon" --out "$iconset/icon_512x512.png" >/dev/null
+sips -s format png -z 1024 1024 "$src_icon" --out "$iconset/icon_512x512@2x.png" >/dev/null
+
+iconutil -c icns "$iconset" -o "$icon_dir/AppIcon.icns"
+cp "$icon_dir/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+
+codesign --force --sign - "$app" >/dev/null
 codesign --verify --strict "$app"
 echo "$app"

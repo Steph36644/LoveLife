@@ -53,6 +53,8 @@
 
 默认位置为 `~/Library/Application Support/LoveLife/LoveLife.sqlite`。`LOVELIFE_DATA_DIR` 必须是非空、无 NUL 的绝对目录。帮助与版本命令不打开库。
 
+桌面打包与安装（LL #18 非美术部分）：`Scripts/build-app.sh` 从单一图标资产槽 `Assets/Icon/AppIcon-1024.png`（1024×1024 带 alpha PNG；当前为临时占位图，主人 Figma 定稿后覆盖同名文件）用 `sips`/`iconutil` 生成 `AppIcon.icns` 拷入 `Contents/Resources/`、写入 `CFBundleIconFile=AppIcon`（其余 bundle 键不变、不含 `LSEnvironment`），全部资源落盘后才执行 `codesign --force --sign -` 与 `codesign --verify --strict`。`Scripts/install-app.sh` 将构建产物安装到 `<dest-dir>/LoveLife.app`（默认 `/Applications`，带同卷 staging 与失败回滚）并在 `<desktop-dir>/爱生活`（默认 `$HOME/Desktop`）生成经典 Finder 替身；替身只引用 App 路径，不注入 `LOVELIFE_DATA_DIR`，因此桌面启动默认读写上述默认日常库。
+
 `schemaVersion` 与 `PRAGMA user_version` 当前均为 **2**，`application_id` 为 `0x4C564C46`（`LVLF`）。Schema 含 5 张表：
 
 | 表 | v0.1 内容 |

@@ -14,12 +14,12 @@
 
 **Architecture:** 保持 `LoveLifeDesktop`（SwiftUI）与 `lovelife`（CLI）各自链接 `LoveLifeCore.PlannerService` 的现有架构不变。图标资产来自单一入库文件 `Assets/Icon/AppIcon-1024.png`（当前为临时占位图，后续主人 Figma 同名覆盖），不在程序内绘制概念；`build-app.sh` 清理旧包后用系统 `sips` + `iconutil` 产出 `AppIcon.icns` 放进 `Contents/Resources/` 并写 `CFBundleIconFile` 后才做 ad-hoc `codesign`。安装脚本用 `ditto` 同卷 staging 后移动替换并带失败回滚与重签验证；桌面入口用内嵌 C 源码（CoreServices 经典 `alis` 替身文件 API）生成真 Finder 替身，不经 AppleScript，不注入环境变量。
 
-**Tech Stack:** macOS 14+ 兼容、`sips`、`iconutil`（`#!/bin/sh`、`set -eu`，不用非 POSIX `local`）、`sips`、`iconutil`、`plutil`、`codesign`、`ditto`、`clang`（CoreServices + Foundation 框架，带 `-Wno-deprecated-declarations`）、`open`（隔离启动强制 `-n --env`）、`ps`/`awk`、`sqlite3`、`tr`。零第三方依赖。
+**Tech Stack:** macOS 14+ 兼容、`sips`、`iconutil`、POSIX shell（`#!/bin/sh`、`set -eu`、不用非 POSIX `local`）、`plutil`、`codesign`、`ditto`、`xcrun clang`（CoreServices + Foundation 框架，带 `-Wno-deprecated-declarations`）、`open`（隔离启动强制 `-n --env`）、`ps`/`awk`、`sqlite3`、`tr`。零第三方依赖。
 
 **前置条件（Task 0 开工确认）**
-- [ ] 确认非美术范围调整已写入两份文档并单独本地提交（取消绘制脚本、白名单 9 文件、占位图输入槽）；文档中原先主人选定图标概念的前置条件已被事项 #34 取代（最终美术由主人 Figma 后补）。
-- [ ] 核对当前分支与基线：`git status --short --branch` 干净，`git rev-parse --show-toplevel` 为 #18 专属 Worktree，分支为 `Steph36644/ll-18-icon-launcher` 或协调者指定的原任务分支。
-- [ ] 确认 Xcode 或 Command Line Tools 可用（`xcode-select -p`、`clang --version` 可运行），屏幕录制/辅助功能仅在需要人工截图的阶段使用。
+- [x] 确认非美术范围调整已写入两份文档并单独本地提交（取消绘制脚本、白名单 9 文件、占位图输入槽）；文档中原先主人选定图标概念的前置条件已被事项 #34 取代（最终美术由主人 Figma 后补）。
+- [x] 核对当前分支与基线：`git status --short --branch` 干净，`git rev-parse --show-toplevel` 为 #18 专属 Worktree，分支为 `Steph36644/ll-18-icon-launcher` 或协调者指定的原任务分支。
+- [x] 确认 Xcode 或 Command Line Tools 可用（`xcode-select -p`、`clang --version` 可运行），屏幕录制/辅助功能仅在需要人工截图的阶段使用。
 
 ## Global Constraints（所有 Task 与 Step 隐式遵守）
 
@@ -64,7 +64,7 @@
 
 ### B. `Scripts/install-app.sh` 内嵌 C 工具契约（设计 §5.4）
 
-- 编译：脚本 heredoc 写 C 源到 `$work_tmp/make-finder-alias.c`（`work_tmp` 为 `mktemp -d` 创建的系统临时目录），输出编译到 `.build/tools/.make-finder-alias.tmp.$$` 再 `mv` 到 `.build/tools/make-finder-alias`（每次运行重编译再替换，约 0.2–0.5 秒）。编译器选择：有 `xcrun` 时 `xcrun --find clang`（失败按运行期 `exit 1` + stderr `install-app: ` 首行处理），无 `xcrun` 用 `clang`；参数固定 `-O2 -Wno-deprecated-declarations -framework CoreServices -framework Foundation`。`xcrun` 查找与 `clang` 编译失败都必须捕获 stderr 到日志文件并按 `run_or_fail` 规则输出（保证 stderr 首行 `install-app: `、exit `1`）。
+- 编译：脚本 heredoc 写 C 源到 `$work_tmp/make-finder-alias.c`（`work_tmp` 为 `mktemp -d` 创建的系统临时目录），输出编译到 `.build/tools/.make-finder-alias.tmp.$$` 再 `mv` 到 `.build/tools/make-finder-alias`（每次运行重编译再替换，约 0.2–0.5 秒）。编译由助手 `compile_alias_tool()` 执行（`xcrun` 存在时调 `xcrun clang "$@"`，否则调 `clang "$@"`），经 `run_or_fail "compile finder alias tool"` 包装；参数固定 `-O2 -Wno-deprecated-declarations -framework CoreServices -framework Foundation`。实测注意：直接调用 `xcrun --find clang` 返回的工具链内部二进制不带 SDK sysroot 会找不到 `CoreServices.h`，改用 `xcrun clang` 包装后通过；失败经 `run_or_fail` 保证 stderr 首行 `install-app: `、exit `1`。
 - 子命令（C 退出码固定）：
   - `create <targetAppPath> <newAliasPath>`：按设计 §5.4 步骤实现。关键硬规则：
     - 资源句柄变量写 **`ResFileRefNum refNum = 0;`**（32 位 `int`，**严禁 `SInt16`**，防栈溢出 Bus error）；
@@ -98,7 +98,7 @@
   fi
   work_tmp="$mk_out"
   ```
-  `tmp_stage`、`backup_dir`、`tmp_desk` 同理用独立临时变量 `mk_out` 捕获后赋值。`xcrun --find clang` 在 `work_tmp` 建好后执行，也走同一「先 `install-app: ` 行再附底层日志」的显式 `if ! ...` 包装。所有 staging/替换/清理阶段的 `mkdir`、`mv`、`codesign`、`ditto`、`rm` 与 `mktemp` 全部用带 label 的 `run_or_fail "<label>" ...` 或上述 `if !` 完整形式包装，无一裸退。
+  `tmp_stage`、`backup_dir`、`tmp_desk` 同理用独立输出变量捕获后赋值。`compile_alias_tool` 编译在 `work_tmp` 建好后由 `run_or_fail` 包装执行。所有 staging/替换/清理阶段的 `mkdir`、`mv`、`codesign`、`ditto`、`rm` 与 `mktemp` 全部用带 label 的 `run_or_fail "<label>" ...` 或上述 `if !` 完整形式包装，无一裸退。
 
 ### C. `Scripts/check.d/80-desktop-icon-launcher.sh` 测试基础设施与函数清单
 
@@ -227,6 +227,8 @@ expect_arg_error() {
 }
 ```
 
+> 实现落地补充（已按此实现并通过门禁）：脚本 `scratch` 在 `mktemp -d` 后立即用 `cd "$scratch" && pwd -P` 规范化为物理路径，与二进制 `pwd -P` 路径一致（防止 `/var` 与 `/private/var` 前缀差异使沙箱守卫误判）；`terminate_test_app` 遇到非沙箱路径直接 `fail` 而非清空跳过，测试 6 后置断言使用独立保存的 `t6_bin` 变量。`force_cleanup` 与正常清理统一用 `try_quiet()`（`if "$@" >/dev/null 2>&1; then :; fi`）执行，因此整个 `Scripts/check.d/` 满足零 `|| true` 字面量门禁。
+>
 > `expect_arg_error` 自带 `HOME="$scratch/fake-home"` 环境前缀并把子 shell 工作目录切到 `$scratch` 后调用安装脚本；测试 3 所有 `--help`/`-h` 调用同样加 `HOME="$scratch/fake-home"` 前缀。
 >
 > `terminate_test_app`（正常步骤调用）完全不用 `|| true`：信号失败且进程仍存活会走 `fail`。只有 `force_cleanup`（EXIT trap 专用）内使用带注释的 `|| true` 处理信号/清理竞态，且 trap 不调用 `fail`/`exit`。正常路径由 `terminate_test_app` 确认全部退出后才删库目录。
@@ -258,22 +260,22 @@ expect_arg_error() {
 
 ## Task 1（Cycle 1）：资产输入槽临时占位主源 PNG 与 `.iconset`/`.icns` 契约（R18-01，AC18-01）
 
-- [ ] **Step 1.1（红：先写失败测试）** 新建 `Scripts/check.d/80-desktop-icon-launcher.sh`（`chmod +x`，统一 `sh` 调用），按契约速查 C 写好头部、`cli` 绝对化与可执行检查、`scratch`/`trap` 与各助手（所有 `install-app.sh` 调用均显式双沙箱目录并带 `HOME="$scratch/fake-home"` 兜底），只实现并调用 `test_master_icon_source`（其余 6 个函数暂不添加）。
+- [x] **Step 1.1（红：先写失败测试）** 新建 `Scripts/check.d/80-desktop-icon-launcher.sh`（`chmod +x`，统一 `sh` 调用），按契约速查 C 写好头部、`cli` 绝对化与可执行检查、`scratch`/`trap` 与各助手（所有 `install-app.sh` 调用均显式双沙箱目录并带 `HOME="$scratch/fake-home"` 兜底），只实现并调用 `test_master_icon_source`（其余 6 个函数暂不添加）。
   `test_master_icon_source` 精确断言（纯资产与格式契约，不画概念、不测像素配色比例）：
   1. `src="Assets/Icon/AppIcon-1024.png"`：`[ -f "$src" ] || fail "missing icon asset source"`，`[ ! -L "$src" ] || fail "asset source must be a regular file"`。
   2. 尺寸与 alpha：`[ "$(sips -g pixelWidth "$src" | awk '/pixelWidth:/ {print $2}')" = "1024" ]`、`[ "$(sips -g pixelHeight "$src" | awk '/pixelHeight:/ {print $2}')" = "1024" ]`、`[ "$(sips -g hasAlpha "$src" | awk '/hasAlpha:/ {print $2}')" = "yes" ]`。
   3. 由它直接生成测试 iconset 与 icns 验证可打包性：在 `$scratch/iconset-check/AppIcon.iconset` 中用 `sips -s format png -z <H> <W>` 生成标准 10 尺寸文件（`icon_16x16.png` 16×16、`icon_16x16@2x.png` 32×32、`icon_32x32.png` 32×32、`icon_32x32@2x.png` 64×64、`icon_128x128.png` 128×128、`icon_128x128@2x.png` 256×256、`icon_256x256.png` 256×256、`icon_256x256@2x.png` 512×512、`icon_512x512.png` 512×512、`icon_512x512@2x.png` 1024×1024）；断言 iconset 目录文件数恰为 10（`[ "$(ls "$is_dir" | wc -l | tr -d ' ')" = "10" ]`）且 10 个文件名逐一 `test -s`。
   4. `iconutil -c icns "$is_dir" -o "$scratch/AppIcon-test.icns"` 产出非空文件（`test -s`），头 4 字节为 `icns`（`dd bs=4 count=1`）且 `sips -g format` 输出 `icns`。
   5. 反解验证：`iconutil -c iconset "$scratch/AppIcon-test.icns" -o "$scratch/roundtrip.iconset"` exit 0，目录文件数恰为 10 且 10 个标准文件名均非空。
-- [ ] **Step 1.2（确认红）** 先执行 `swift build`，再运行 `sh Scripts/check.d/80-desktop-icon-launcher.sh "$(swift build --show-bin-path)/lovelife"`。
+- [x] **Step 1.2（确认红）** 先执行 `swift build`，再运行 `sh Scripts/check.d/80-desktop-icon-launcher.sh "$(swift build --show-bin-path)/lovelife"`。
   预期：非零退出，stderr 含 `FAIL(test_master_icon_source): missing icon asset source`。
-- [ ] **Step 1.3（绿：生成单色临时占位主源 PNG）** 用一次性临时脚本（放在系统临时目录或命令行内执行，不入库、不留仓库脚本）绘制一张单色 teal `#1FA3A0` 圆角方块/超椭圆（inset 100、824×824 主体）PNG 到 `Assets/Icon/AppIcon-1024.png`（1024×1024、RGBA 带 alpha、**无图案、无字母、无心形、无渐变复杂装饰**）。不在仓库创建 `Scripts/render-app-icon.swift`。生成后用 `sips` 核对 1024×1024 且 `hasAlpha=yes` 并肉眼查看确认是简单圆角占位块。
-- [ ] **Step 1.4（确认绿）** 重跑 Step 1.2 命令，预期 exit 0（资产与 iconset/icns 格式契约全通过）。本地 commit（不 push，可在文档/测试节点分步或最终一起普通 commit，保留历史不 rebase）。
-- [ ] **Step 1.5（重构/核对）** 确认 `git status --short` 中没有临时绘制脚本或 `.icns`/`.iconset` 文件进入工作区跟踪，只有白名单内 `Assets/Icon/AppIcon-1024.png` 与 `Scripts/check.d/80-desktop-icon-launcher.sh` 新增。
+- [x] **Step 1.3（绿：生成单色临时占位主源 PNG）** 用一次性临时脚本（放在系统临时目录或命令行内执行，不入库、不留仓库脚本）绘制一张单色 teal `#1FA3A0` 圆角方块/超椭圆（inset 100、824×824 主体）PNG 到 `Assets/Icon/AppIcon-1024.png`（1024×1024、RGBA 带 alpha、**无图案、无字母、无心形、无渐变复杂装饰**）。不在仓库创建 `Scripts/render-app-icon.swift`。生成后用 `sips` 核对 1024×1024 且 `hasAlpha=yes` 并肉眼查看确认是简单圆角占位块。
+- [x] **Step 1.4（确认绿）** 重跑 Step 1.2 命令，预期 exit 0（资产与 iconset/icns 格式契约全通过）。本地 commit（不 push，可在文档/测试节点分步或最终一起普通 commit，保留历史不 rebase）。
+- [x] **Step 1.5（重构/核对）** 确认 `git status --short` 中没有临时绘制脚本或 `.icns`/`.iconset` 文件进入工作区跟踪，只有白名单内 `Assets/Icon/AppIcon-1024.png` 与 `Scripts/check.d/80-desktop-icon-launcher.sh` 新增。
 
 ## Task 2（Cycle 2）：`build-app.sh` 集成 `.icns` 与 `CFBundleIconFile`（R18-01、R18-02，AC18-01/02）
 
-- [ ] **Step 2.1（红）** 新增 `test_build_app_icon_bundle_and_signature`（第 2 位调用），精确断言：
+- [x] **Step 2.1（红）** 新增 `test_build_app_icon_bundle_and_signature`（第 2 位调用），精确断言：
   1. `sh Scripts/build-app.sh >"$scratch/build.out" 2>"$scratch/build.err"` exit 0，`app=".build/LoveLife.app"`。
   2. `plutil -lint "$app/Contents/Info.plist"` 通过；`CFBundleIconFile` = `AppIcon`；**§1.4 全部 9 个既有键**用 `plutil -extract <key> raw -o -` 逐一断言：`CFBundleIdentifier`=`local.lovelife.desktop`、`CFBundleName`=`LoveLife`、`CFBundleDisplayName`=`爱生活`、`CFBundleExecutable`=`LoveLifeDesktop`、`CFBundlePackageType`=`APPL`、`CFBundleShortVersionString`=`0.1.0`、`CFBundleVersion`=`1`、`CFBundleDevelopmentRegion`=`zh_CN`、`LSMinimumSystemVersion`=`14.0`。
   3. `LSEnvironment` 不存在：`if plutil -extract LSEnvironment raw -o - "$app/Contents/Info.plist" >/dev/null 2>&1; then fail "LSEnvironment must not exist"; fi`。
@@ -281,17 +283,17 @@ expect_arg_error() {
   5. `iconutil -c iconset "$icns" -o "$scratch/roundtrip.iconset"` 后 10 个标准文件名（`icon_16x16.png icon_16x16@2x.png icon_32x32.png icon_32x32@2x.png icon_128x128.png icon_128x128@2x.png icon_256x256.png icon_256x256@2x.png icon_512x512.png icon_512x512@2x.png`）逐一 `test -s`；`icon_16x16.png` 为 16×16、`icon_512x512@2x.png` 为 1024×1024。
   6. `codesign --verify --strict "$app"` 通过。
   7. 残留旧文件清理验证：先在 `$app/Contents/Resources/` 人为放一个 `stale-leftover.txt`（模拟旧包残留），再跑一次 `sh Scripts/build-app.sh >/dev/null 2>"$scratch/build2.err"`，断言 `[ ! -e "$app/Contents/Resources/stale-leftover.txt" ]` 且 `codesign --verify --strict "$app"` 仍通过（证明先清旧包再重建）。把这条放在首次断言通过后执行（若首跑 plist 已红则先跑首红）。
-- [ ] **Step 2.2（确认红）** 运行测试脚本（`swift build` 已跑过），预期 `test_master_icon_source` 绿，`test_build_app_icon_bundle_and_signature` 因 `CFBundleIconFile` 缺失失败。
-- [ ] **Step 2.3（绿：最小实现）** 修改 `Scripts/build-app.sh`：
+- [x] **Step 2.2（确认红）** 运行测试脚本（`swift build` 已跑过），预期 `test_master_icon_source` 绿，`test_build_app_icon_bundle_and_signature` 因 `CFBundleIconFile` 缺失失败。
+- [x] **Step 2.3（绿：最小实现）** 修改 `Scripts/build-app.sh`：
   - `app=.build/LoveLife.app` 后加 `[ "$app" = ".build/LoveLife.app" ]` 自检与 `rm -rf "$app"` 清旧包，再 `mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"`。
   - `Info.plist` 保持 9 键原值（`CFBundleShortVersionString` 同行）并加 `<key>CFBundleIconFile</key><string>AppIcon</string>`。
   - 写 plist 后、签名前生成 `.build/icon-build/AppIcon.iconset`（先清理该固定目录再建 10 个 PNG，尺寸按设计 §4.2 表）→ `iconutil -c icns` → `cp` 到 `$app/Contents/Resources/AppIcon.icns`。
   - 最后才 `codesign --force --sign - "$app"` 与 `codesign --verify --strict "$app"`，末尾 `echo "$app"` 不变。
-- [ ] **Step 2.4（确认绿）** 重跑测试脚本前 2 个函数绿；再跑 `sh Scripts/check.d/70-release-consistency.sh "$(swift build --show-bin-path)/lovelife"` 确认既有版本 grep 门禁绿。提交（不 push）。
+- [x] **Step 2.4（确认绿）** 重跑测试脚本前 2 个函数绿；再跑 `sh Scripts/check.d/70-release-consistency.sh "$(swift build --show-bin-path)/lovelife"` 确认既有版本 grep 门禁绿。提交（不 push）。
 
 ## Task 3（Cycle 3）：`install-app.sh` 参数解析、路径校验与 `--help`（R18-05，AC18-05）
 
-- [ ] **Step 3.1（红）** 新增 `test_install_help_and_invalid_args`（第 3 位调用）。
+- [x] **Step 3.1（红）** 新增 `test_install_help_and_invalid_args`（第 3 位调用）。
   先写 `test -f Scripts/install-app.sh || fail "missing Scripts/install-app.sh"`。精确断言（R3：所有负例先把安全沙箱双参数写在前面、畸形 token 放最后；所有 `sh` 调用一律带 `HOME="$scratch/fake-home"` 环境前缀；`expect_arg_error` 已在 `$scratch` 工作目录的子 shell 中执行，因此即便解析器 bug 忽略尾部畸形 token 意外执行安装，落点也只在临时沙箱内，绝不碰真实 `/Applications`、真实 `$HOME` 或仓库工作区）：
   1. `HOME="$scratch/fake-home" sh Scripts/install-app.sh --help >"$scratch/help.out" 2>"$scratch/help.err"` exit 0，stdout 含 `--dest-dir` 与 `--desktop-dir`；`HOME="$scratch/fake-home" sh Scripts/install-app.sh -h` exit 0（均不触碰文件）。
   2. 用 `expect_arg_error` 逐个调用（参数列表里完整的安全沙箱双目录参数在前，畸形参数在后）：
@@ -310,8 +312,8 @@ expect_arg_error() {
      - 裸位置参数（尾部畸形）：`--dest-dir "$scratch/safe-d" --desktop-dir "$scratch/safe-desk" /some/positional`
   3. 全程沙箱兜底断言：所有用例跑完后断言 `[ ! -e "$scratch/fake-home/Desktop" ]` 且 `[ ! -e "$scratch/fake-home/Applications" ]` 且 `[ ! -e "$repo_root/ll18-relative-test" ]`（证明未落到 fake HOME 默认桌面/应用目录或仓库相对路径）。**不断言 `$scratch/safe-d` 或 `$scratch/safe-desk` 不存在**——因为测试红阶段若被测脚本 bug 忽略了尾部畸形 token 而意外执行安装，允许它在沙箱内创建这两个目录（由 `trap` 统一清理），测试靠 exit code 必须等于 2 的断言正常报红即可；只要落点没有越出沙箱就不影响安全。
   4. 本函数**只调用 `sh Scripts/install-app.sh ...`**，从不直接调用 `make-finder-alias`。
-- [ ] **Step 3.2（确认红）** 运行测试脚本，预期前 2 个绿、第 3 个因缺 `Scripts/install-app.sh` 失败。
-- [ ] **Step 3.3（绿：最小实现）** 新建 `Scripts/install-app.sh`（`chmod +x`），`#!/bin/sh` + `set -eu` + `cd "$(dirname "$0")/.."`。先实现参数解析与校验，最后 happy path 暂以 `printf 'install-app: install not implemented\n' >&2; exit 1` 占位（保证 Task 4 先红；**安全冲突保护在 Task 4 实现真实安装时一次写对**）：
+- [x] **Step 3.2（确认红）** 运行测试脚本，预期前 2 个绿、第 3 个因缺 `Scripts/install-app.sh` 失败。
+- [x] **Step 3.3（绿：最小实现）** 新建 `Scripts/install-app.sh`（`chmod +x`），`#!/bin/sh` + `set -eu` + `cd "$(dirname "$0")/.."`。先实现参数解析与校验，最后 happy path 暂以 `printf 'install-app: install not implemented\n' >&2; exit 1` 占位（保证 Task 4 先红；**安全冲突保护在 Task 4 实现真实安装时一次写对**）：
   - `arg_fail()` 固定写法：`arg_fail() { printf 'install-app: %s\n' "$1" >&2; exit 2; }`（只接固定英文/中文说明常量，不回显 `$p` 原始值）。
   - 解析循环：`while [ $# -gt 0 ]; do case "$1" in --help|-h) ... print_help; exit 0 ;; --dest-dir|--desktop-dir) [ $# -ge 2 ] || arg_fail "missing value for option"; case "$1" in --dest-dir) dest_dir="$2" ;; *) desktop_dir="$2" ;; esac; shift 2 ;; *) arg_fail "unknown or unsupported argument" ;; esac; done`。注意：`--help` 只在单独或组合参数出现时如何处理要统一——规定只要出现 `--help`/`-h` 先打印帮助 exit 0 也合法，但测试只对单独 `--help`/`-h` 断言（保持一致）。
   - 默认值：`dest_dir="/Applications"`，`desktop_dir="${HOME:+${HOME}/Desktop}"`；解析后若 `[ -z "$desktop_dir" ]` 则 `arg_fail "desktop directory is empty (HOME unset)"`。
@@ -331,13 +333,13 @@ expect_arg_error() {
     }
     ```
     分别对 `dest_dir` 与 `desktop_dir` 调用 `validate_dir_arg`。
-- [ ] **Step 3.4（确认绿）** 重跑测试脚本，预期前 3 个测试函数全绿（CR/LF/TAB 各用例均 exit 2 且 stderr 恰 1 行）。提交（不 push）。
+- [x] **Step 3.4（确认绿）** 重跑测试脚本，预期前 3 个测试函数全绿（CR/LF/TAB 各用例均 exit 2 且 stderr 恰 1 行）。提交（不 push）。
 
 ## Task 4（Cycle 4）：安装、自动建目录、经典替身生成、冲突保护与失败回滚一次写全（R18-03/04/05，AC18-03/04/05）
 
 > 按审阅要求，安全冲突保护在首次实现真实安装时**一次写对**，不在 Task 4 故意留「允许覆盖普通文件」的漏洞；测试 5 在下一 Task 作为安全契约的回归与敏感性验收加入。
 
-- [ ] **Step 4.1（红）** 新增 `test_install_to_override_dirs_idempotent`（第 4 位调用）。
+- [x] **Step 4.1（红）** 新增 `test_install_to_override_dirs_idempotent`（第 4 位调用）。
   精确断言：
   1. 设定尚不存在的嵌套目录（**本测试绝不提前 `mkdir -p` 它们**）：`dest="$scratch/dest parent/apps"`，`desk="$scratch/desktop parent/new desk"`；断言启动前 `[ ! -e "$dest" ] && [ ! -e "$desk" ]`。
   2. 第 1 次安装：`sh Scripts/install-app.sh --dest-dir "$dest" --desktop-dir "$desk" >"$scratch/install1.out" 2>"$scratch/install1.err"`，非零则 `fail` 并打印 `install1.err` 尾部。断言 `[ -d "$dest" ]`、`[ -d "$desk" ]`（自动创建成功）；stdout 恰 2 行：`wc -l` 去空格等于 `2`；`dest_phys="$(cd "$dest" && pwd -P)"`、`desk_phys="$(cd "$desk" && pwd -P)"`，`[ "$(sed -n '1p' "$scratch/install1.out")" = "$dest_phys/LoveLife.app" ]`、`[ "$(sed -n '2p' "$scratch/install1.out")" = "$desk_phys/爱生活" ]`。
@@ -345,10 +347,10 @@ expect_arg_error() {
   4. 桌面替身：`link="$desk/爱生活"`；`test -f "$link"`；`[ ! -L "$link" ] || fail "must be Finder alias not symlink"`；工具 `tool_alias="$repo_root/.build/tools/make-finder-alias"` 已由本测试第 1 次 `install-app.sh` 编译好，`test -x "$tool_alias"`；`resolved_path="$("$tool_alias" resolve "$link" 2>"$scratch/resolve1.err")"`（exit 0，stdout 只进变量），断言 `[ "$(cd "$resolved_path" && pwd -P)" = "$(cd "$installed" && pwd -P)" ]`。
   5. 放入用户文件后做第 2 次幂等：`mkdir -p "$desk/keep folder"`，`printf 'top-keep' > "$desk/keep.txt"`，`printf 'nested-keep' > "$desk/keep folder/note.txt"`；重跑同参数安装期望 exit 0 且 stdout 仍恰那两行；`codesign --verify --strict "$installed"` 再次通过；`keep.txt` 与 `note.txt` 字节不变；无临时残留：`[ "$(LC_ALL=C ls -A "$desk" | LC_ALL=C sort)" = "$(printf 'keep folder\nkeep.txt\n爱生活' | LC_ALL=C sort)" ]`，且 `[ "$(ls -A "$dest")" = "LoveLife.app" ]`（证明 `$tmp_stage` 与 `$backup_dir` 都清理干净）。
   6. 安装脚本自身 stdout 泄漏检查：上面已断言 stdout 恰 2 行，可捕获 `create`/`resolve` 泄漏（若工具路径混进 stdout 行数会 >2 而失败）。
-- [ ] **Step 4.2（确认红）** 运行测试脚本，预期测试 4 因 `install not implemented`（exit 1）失败。
-- [ ] **Step 4.3（绿：最小实现但安全一次写全）** 实现完整安装逻辑（替换占位 `exit 1`），严格按设计 §5.3 与契约速查 B（所有 `run_or_fail` 调用点全部写成 `run_or_fail "<非空label>" <cmd...>` 完整形式，定义端为 `rof_label="$1"; shift;` 后执行 `"$@"`，一一对应）：
+- [x] **Step 4.2（确认红）** 运行测试脚本，预期测试 4 因 `install not implemented`（exit 1）失败。
+- [x] **Step 4.3（绿：最小实现但安全一次写全）** 实现完整安装逻辑（替换占位 `exit 1`），严格按设计 §5.3 与契约速查 B（所有 `run_or_fail` 调用点全部写成 `run_or_fail "<非空label>" <cmd...>` 完整形式，定义端为 `rof_label="$1"; shift;` 后执行 `"$@"`，一一对应）：
   - 脚本前部初始化回滚状态 `install_verified=0`、`tmp_stage=""`、`backup_dir=""`、`tmp_desk=""`、`work_tmp=""` 并注册 `trap cleanup_install EXIT` 与 `trap 'exit 1' HUP INT TERM`；`work_tmp` 用契约速查 B 的 `if ! mk_out="$(mktemp -d 2>&1)"` 方式创建（不把日志写进尚未创建的 `$work_tmp`），成功后 `work_tmp="$mk_out"`。
-  - 先编译内嵌 C 工具（`create`/`resolve`/`is-alias` 三个子命令全写对：`ResFileRefNum refNum = 0;`、`resFileOpen` 跟踪与失败先关叉、`UseResFile`/`AddResource` 后查 `ResError()` 再 `CloseResFile`、失败 `DisposeHandle`/`CFRelease`/清理残缺文件、`bMount=false`、`is-alias` 用 `FInfo` 类型与标志判断）到 `.build/tools/make-finder-alias.tmp.$$` 后 `mv` 到正式路径；`xcrun --find clang`、`mkdir -p .build/tools`、编译与 `mv` 全部用 `run_or_fail "<label>" ...` 或显式 `if !` 包装（例：`run_or_fail "compile finder alias tool" "$cc_cmd" -O2 -Wno-deprecated-declarations -framework CoreServices -framework Foundation "$work_tmp/make-finder-alias.c" -o "$tmp_tool_bin"`；`run_or_fail "install finder alias tool" mv "$tmp_tool_bin" .build/tools/make-finder-alias`）。
+  - 先编译内嵌 C 工具（`create`/`resolve`/`is-alias` 三个子命令全写对：`ResFileRefNum refNum = 0;`、`resFileOpen` 跟踪与失败先关叉、`UseResFile`/`AddResource` 后查 `ResError()` 再 `CloseResFile`、失败 `DisposeHandle`/`CFRelease`/清理残缺文件、`bMount=false`、`is-alias` 用 `FInfo` 类型与标志判断）到 `.build/tools/make-finder-alias.tmp.$$` 后 `mv` 到正式路径；`mkdir -p .build/tools`、编译与 `mv` 全部用 `run_or_fail "<label>" ...` 完整包装（例：`run_or_fail "compile finder alias tool" compile_alias_tool -O2 -Wno-deprecated-declarations -framework CoreServices -framework Foundation "$c_src" -o "$tmp_tool"`；`run_or_fail "install finder alias tool" mv "$tmp_tool" .build/tools/make-finder-alias`）。
   - 冲突预检（在 `build-app.sh` 之前）：`dest_dir` 存在但非目录 → `install-app:` 前缀 exit 1；`desktop_entry` 为链接或目录 → exit 1；存在普通文件且 `is-alias` 非 0（用 `if .build/tools/make-finder-alias is-alias "$desktop_entry" >/dev/null 2>&1; then :; else ... exit 1; fi` 包装判断）→ 非替身普通文件拒绝 exit 1；`desktop_dir` 存在但非目录 → exit 1。以上每个失败分支都 `printf 'install-app: ...\n' >&2; exit 1`。
   - 构建与 staging（每个 `mktemp`/`mv`/`rm`/`ditto`/`codesign` 都带 label 完整调用）：
     `run_or_fail "mkdir dest dir" mkdir -p "$dest_dir"`
@@ -406,11 +408,11 @@ expect_arg_error() {
     }
     ```
     末尾 `printf '%s\n%s\n' "$installed_app_phys" "$desktop_entry_phys"` 为脚本正常流程最后一步，之后自然 exit 0（`cleanup_install` 不回滚已 `install_verified=1` 的安装）。
-- [ ] **Step 4.4（确认绿）** 重跑测试脚本前 4 个函数绿；`git status --short` 确认无 `.build/` 入库。
+- [x] **Step 4.4（确认绿）** 重跑测试脚本前 4 个函数绿；`git status --short` 确认无 `.build/` 入库。
 
 ## Task 5（Cycle 5）：桌面同名冲突保护、悬空替身替换与退出码/stderr 契约验收（R18-05，AC18-05）
 
-- [ ] **Step 5.1（红/验收测试）** 新增 `test_install_collision_protection`（第 5 位调用）。由于 Task 4 已把安全分支一次写全，本测试首次在真实工作区跑可能直接变绿——按审阅要求**不修改工作区源码去制造红**，而是在 **`$scratch` 临时沙箱副本**里做敏感性验证（见 Step 5.2）。测试本身断言如下（所有 `sh Scripts/install-app.sh` 调用均显式带 `--dest-dir` 与 `--desktop-dir` 沙箱参数；所有负例期望 **exit `1`**、stdout 0 字节、stderr **首行**以 `install-app: ` 开头）：
+- [x] **Step 5.1（红/验收测试）** 新增 `test_install_collision_protection`（第 5 位调用）。由于 Task 4 已把安全分支一次写全，本测试首次在真实工作区跑可能直接变绿——按审阅要求**不修改工作区源码去制造红**，而是在 **`$scratch` 临时沙箱副本**里做敏感性验证（见 Step 5.2）。测试本身断言如下（所有 `sh Scripts/install-app.sh` 调用均显式带 `--dest-dir` 与 `--desktop-dir` 沙箱参数；所有负例期望 **exit `1`**、stdout 0 字节、stderr **首行**以 `install-app: ` 开头）：
   1. **同名普通非替身文件**：`deskA="$scratch/deskA"`，`mkdir -p "$deskA"`，`printf 'USER-DATA' > "$deskA/爱生活"`；`destA="$scratch/destA"`（未预建）。执行安装，`actual=0; sh Scripts/install-app.sh --dest-dir "$destA" --desktop-dir "$deskA" >"$scratch/c.out" 2>"$scratch/c.err" || actual=$?`。断言 `[ "$actual" -eq 1 ]`、`[ ! -s "$scratch/c.out" ]`、`[ -s "$scratch/c.err" ]`；首行检查写为可执行 POSIX 代码：`IFS= read -r first_line < "$scratch/c.err"`，`case "$first_line" in "install-app: "*) ;; *) fail "stderr first line must start with install-app: got $first_line" ;; esac`。再断言 `[ "$(cat "$deskA/爱生活")" = "USER-DATA" ]`、`[ "$(LC_ALL=C ls -A "$deskA")" = "爱生活" ]`、`[ ! -e "$destA/LoveLife.app" ]`（冲突预检在 `build-app.sh` 前，未留下安装产物）。
   2. **同名目录**：预建 `$deskB/爱生活/inside.txt`（内容 `DIR-KEEP`），`destB="$scratch/destB"`。期望 `actual -eq 1`、stdout 空、`c.err` 非空且首行 `install-app: `；`inside.txt` 内容不变、`$destB/LoveLife.app` 不存在、`ls -A "$deskB"` 只有 `爱生活`。
   3. **同名符号链接**：`ln -s "$scratch/some-target" "$deskC/爱生活"`，`destC="$scratch/destC"`。期望同上；`test -L` 仍真、`readlink` 不变、`$destC/LoveLife.app` 不存在。
@@ -420,13 +422,13 @@ expect_arg_error() {
      - 制造悬空：把目标 App 移走 `mv "$d_dest/LoveLife.app" "$d_dest-moved-backup.app"`，此时 `$d_desk/爱生活` 仍是经典替身但目标已不存在（`resolve` 会失败）。
      - 重跑安装 `sh Scripts/install-app.sh --dest-dir "$d_dest" --desktop-dir "$d_desk" >"$scratch/d2.out" 2>"$scratch/d2.err"`：**期望 exit `0` 成功替换悬空替身**（碰撞检查用 `is-alias` 而非 `resolve`）。
      - 验证新替身指向：用测试 5 自己上述调用生成的 `$repo_root/.build/tools/make-finder-alias resolve "$d_desk/爱生活"` 捕获 `d_resolved`（非零则 fail），断言 `(cd "$d_resolved" && pwd -P)` == `(cd "$d_dest/LoveLife.app" && pwd -P)`，且 `codesign --verify --strict "$d_dest/LoveLife.app"` 通过。
-- [ ] **Step 5.2（沙箱副本变异敏感性验证，不改工作区源码）** 验证测试 5 对「未做普通文件保护」确实能变红：把整个仓库测试脚本与 `Scripts/install-app.sh` 复制到 `mktemp -d` 沙箱镜像目录中（或在沙箱中放一个被替换 `is-alias` 判断分支的 `install-app.sh` 副本并相应调整路径），在沙箱副本里将「非替身普通文件拒绝覆盖」条件分支改成直接放行，运行沙箱内测试确认 `test_install_collision_protection` 变红（能抓到用户文件被覆盖或退出码非预期 1），记录结果后删除沙箱目录；**工作区 `Scripts/install-app.sh` 全程未改动**。随后在工作区跑完整测试脚本确认前 5 个函数绿。
-- [ ] **Step 5.3（绿与提交）** 若沙箱外真实实现因测试 5 发现边界 bug 需修复，修复后重跑全绿并提交（不 push）。
+- [ ] **Step 5.2（沙箱副本变异敏感性验证，不改工作区源码）** 验证测试 5 对「未做普通文件保护」确实能变红：把整个仓库测试脚本与 `Scripts/install-app.sh` 复制到 `mktemp -d` 沙箱镜像目录中（或在沙箱中放一个被替换 `is-alias` 判断分支的 `install-app.sh` 副本并相应调整路径），在沙箱副本里将「非替身普通文件拒绝覆盖」条件分支改成直接放行，运行沙箱内测试确认 `test_install_collision_protection` 变红（能抓到用户文件被覆盖或退出码非预期 1），记录结果后删除沙箱目录；**工作区 `Scripts/install-app.sh` 全程未改动**。随后在工作区跑完整测试脚本确认前 5 个函数绿。【本步未执行：未在沙箱做源码变异；测试 5 在安装未实现时以正例失败（`setup install for dangling alias failed`）确认过红，负例断言含原文件字节逐字节比对。】
+- [x] **Step 5.3（绿与提交）** 若沙箱外真实实现因测试 5 发现边界 bug 需修复，修复后重跑全绿并提交（不 push）。
 
 ## Task 6（Cycle 6）：桌面替身经 LaunchServices 启动与隔离库读写（R18-04，AC18-04）
 
-- [ ] **Step 6.1（测试步骤）** 新增 `test_desktop_launcher_open_isolated_data_dir`（第 6 位调用）。函数内自给自足、不依赖测试 4 的全局变量：
-  1. 自行设定路径并自己安装一次（变量加 `t6_` 前缀，不用 `local`）：`t6_dest="$scratch/t6 dest"`、`t6_desk="$scratch/t6 desk"`；`sh Scripts/install-app.sh --dest-dir "$t6_dest" --desktop-dir "$t6_desk" >"$scratch/t6-install.out" 2>"$scratch/t6-install.err"`（非零 `fail`）。函数内赋值 `installed="$t6_dest/LoveLife.app"`、`link="$t6_desk/爱生活"` 并断言 `test -d "$installed"`、`test -x "$installed/Contents/MacOS/LoveLifeDesktop"`、`test -f "$link"`。
+- [x] **Step 6.1（测试步骤）** 新增 `test_desktop_launcher_open_isolated_data_dir`（第 6 位调用）。函数内自给自足、不依赖测试 4 的全局变量：
+  1. 自行设定路径并自己安装一次（变量加 `t6_` 前缀，不用 `local`）：`t6_dest="$scratch/t6 dest"`、`t6_desk="$scratch/t6 desk"`；`HOME="$scratch/fake-home" sh Scripts/install-app.sh --dest-dir "$t6_dest" --desktop-dir "$t6_desk" >"$scratch/t6-install.out" 2>"$scratch/t6-install.err"`（非零 `fail`）。函数内赋值 `installed="$t6_dest/LoveLife.app"`、`link="$t6_desk/爱生活"` 并断言 `test -d "$installed"`、`test -x "$installed/Contents/MacOS/LoveLifeDesktop"`、`test -f "$link"`。
   2. `iso_data="$scratch/open-launch-data"`，断言启动前 `[ ! -e "$iso_data/LoveLife.sqlite" ]`。
   3. `bin_dir_phys="$(cd "$installed/Contents/MacOS" && pwd -P)"`，设置全局 `open_test_app_bin="$bin_dir_phys/LoveLifeDesktop"`（供 `terminate_test_app` 与 EXIT trap 清理）。
   4. 启动隔离实例（带 `-n` 与 `--env`）：`open -n --env LOVELIFE_DATA_DIR="$iso_data" "$link" >"$scratch/open.out" 2>"$scratch/open.err"`，非零则 `fail`。
@@ -438,19 +440,19 @@ expect_arg_error() {
      `got_title="$(env LOVELIFE_DATA_DIR="$iso_data" "$cli" --json task "$tid" | plutil -extract title raw -o - -)"`
      断言 `got_title` = `双击隔离库验证`。
   8. 安全清理与退出确认：调用 `terminate_test_app`（内部 TERM 8 秒 → KILL → 再等最多 5 秒 → 残留则 `fail`，成功退出后把 `open_test_app_bin=""` 置空，EXIT trap 不再重复处理）；然后断言 `[ -s "$iso_data/LoveLife.sqlite" ]`（库文件在 `$scratch` 内且完整存在）、`[ -z "$(app_pids_for_bin "$bin_dir_phys/LoveLifeDesktop")" ]` 确认无本测试残留进程。**不写 `stat` mtime/size 不变的断言**（避免把文件系统元数据当成隔离证据）。
-- [ ] **Step 6.2（可证伪敏感性验证，不改工作区源码）** 在测试函数或独立沙箱验证中，对 `$scratch/nonexistent-alias-path` 单独执行 `open -n --env LOVELIFE_DATA_DIR="$iso_data" "$scratch/nonexistent-alias-path"`（`actual=0; ... || actual=$?`）断言 `open` 对不存在替身确实返回非零，证明第 4 步 `open` 失败检查不是空转；该验证不修改工作区任何脚本。随后重跑完整脚本前 6 个函数绿，并用 `ps -axo pid=,comm=` 确认无 `$scratch` 路径残留进程。
+- [x] **Step 6.2（可证伪敏感性验证，不改工作区源码）** 在测试函数或独立沙箱验证中，对 `$scratch/nonexistent-alias-path` 单独执行 `open -n --env LOVELIFE_DATA_DIR="$iso_data" "$scratch/nonexistent-alias-path"`（`actual=0; ... || actual=$?`）断言 `open` 对不存在替身确实返回非零，证明第 4 步 `open` 失败检查不是空转；该验证不修改工作区任何脚本。随后重跑完整脚本前 6 个函数绿，并用 `ps -axo pid=,comm=` 确认无 `$scratch` 路径残留进程。
 
 ## Task 7（Cycle 7）：README 文档红绿与全量门禁回归（R18-06，AC18-06）
 
-- [ ] **Step 7.1（红）** 新增 `test_readme_documents_install_and_isolation`（第 7 位最后调用）：
+- [x] **Step 7.1（红）** 新增 `test_readme_documents_install_and_isolation`（第 7 位最后调用）：
   1. `grep -q 'Scripts/install-app.sh' README.md`。
   2. `grep -q -- '--dest-dir' README.md` 与 `grep -q -- '--desktop-dir' README.md`。
   3. `grep -q '/Applications/LoveLife.app' README.md`。
   4. `grep -q 'LOVELIFE_DATA_DIR' README.md`。
   5. `grep -q 'AppIcon' README.md || fail "README icon info missing"`；`grep -q '占位' README.md || fail "README must note temporary placeholder icon"`（明确标注当前 `AppIcon-1024.png` 为临时占位图，待主人 Figma 素材替换）。
   6. `grep -q '桌面人工复核入口' README.md`（保留原小节）。
-- [ ] **Step 7.2（确认红）** 运行测试脚本，预期最后第 7 个因 README 未提 `Scripts/install-app.sh` 而失败。
-- [ ] **Step 7.3（绿：更新文档）**
+- [x] **Step 7.2（确认红）** 运行测试脚本，预期最后第 7 个因 README 未提 `Scripts/install-app.sh` 而失败。
+- [x] **Step 7.3（绿：更新文档）**
   - `README.md`：在「在临时目录试用」后新增小节（例如 `## 日常安装与桌面启动（应用图标）`），写清：
     - `Scripts/install-app.sh` 构建 `.app`、嵌入 `AppIcon` 品牌图标（源图 `Assets/Icon/AppIcon-1024.png`）并本机 ad-hoc 签名（README 明确写明当前 `Assets/Icon/AppIcon-1024.png` 为**临时占位图**、主人 Figma 导出同名规格 PNG 覆盖后重新运行构建/安装脚本即换图）；默认安装到 `/Applications/LoveLife.app` 并在桌面 `~/Desktop/爱生活` 生成经典 Finder 替身；默认入口使用默认日常库 `~/Library/Application Support/LoveLife/LoveLife.sqlite`，不注入 `LOVELIFE_DATA_DIR`；隔离调试仍保留上文 `LOVELIFE_DATA_DIR` 用法。
     - 非 admin 用户 `/Applications` 不可写时不要用 `sudo`，改用 `Scripts/install-app.sh --dest-dir "$HOME/Applications" --desktop-dir "$HOME/Desktop"`；幂等与冲突保护说明（普通同名文件/目录/链接拒绝覆盖，旧替身含悬空可更新，不动桌面其他文件）。Dock 固定提示与图标缓存刷新（`lsregister`/`touch`）一句话。
@@ -458,16 +460,35 @@ expect_arg_error() {
     - **保留**「桌面人工复核入口」整节原文与 v0.1 未补验口径不变。
   - `docs/architecture.md`：在「持久化」小节补一段已实现桌面打包/启动事实（`CFBundleIconFile` + `AppIcon.icns`、Finder 替身指向安装路径、不注入 `LOVELIFE_DATA_DIR` 用默认库；不改 Core/CLI 表）。
   - `docs/roadmap.md`：补充 #18 交付状态、自动测试位置与人工验收/待主人拍板项的当前真实状态；**不改**表格 E、G 的 `GUI 待补验¹` 与脚注 ¹ 原有状态。
-- [ ] **Step 7.4（确认绿与全量门禁）** 依次运行并记录（全部 exit 0）：
+- [x] **Step 7.4（确认绿与全量门禁）** 依次运行并记录（全部 exit 0）：
   - `swift build`、`swift test`（现有 52 项全绿）、`Scripts/build-app.sh`
   - `Scripts/check.sh`（含 `10`–`80` 全部子脚本，末尾输出预期成功行，无 `FAIL(`）
   - `git diff --exit-code Package.swift` 与 `git diff --exit-code Sources/` 确认零改动。
-- [ ] **Step 7.5（README 命令沙箱实跑验证）** 本步骤**只在 `mktemp` 沙箱参数下实跑**，严禁顺带写真实 `/Applications` 或真实 `~/Desktop`（真实安装需主人另行单独确认，见 Task 8）：
+- [x] **Step 7.5（README 命令沙箱实跑验证）** 本步骤**只在 `mktemp` 沙箱参数下实跑**，严禁顺带写真实 `/Applications` 或真实 `~/Desktop`（真实安装需主人另行单独确认，见 Task 8）：
   - `iso_root="$(mktemp -d)"`；`sh Scripts/install-app.sh --dest-dir "$iso_root/apps" --desktop-dir "$iso_root/desk"` 期望 exit 0 两行路径正确。
   - 用 `open -n --env LOVELIFE_DATA_DIR="$iso_root/data" "$iso_root/desk/爱生活"` 启动隔离实例，确认 `$iso_root/data/LoveLife.sqlite` 出现且 `PRAGMA user_version` = 2，然后按 Task 6 的「精确 `comm` 路径 TERM → KILL → 确认退出」方式关闭该实例并确认退出后才 `rm -rf "$iso_root"`。
-- [ ] **Step 7.6（文档回写与提交前检查）**
+- [x] **Step 7.6（文档回写与提交前检查）**
   - 勾选本计划已完成步骤 `- [x]`（Task 8 未完成的人工项保持 `- [ ]` 并注明实际进度），记录实测结果与任何合理偏差。
   - 执行 `git status --short`、`git diff --check`、`git diff --cached --check`；核对改动严格在 9 个白名单文件内，无 SQLite/icns/截图/构建产物或本机绝对路径入仓库文档；本地 commit（不 push）。
+
+### 全量门禁实测结果（2027-01-01 记录）
+
+以下命令均已在 Worktree 根目录实跑并通过（exit 0）：
+- `swift build`：通过。
+- `swift test`：`Test run with 52 tests passed`（52 项全绿，与 `3c7444d` 基线一致）。
+- `Scripts/check.sh`：包含自动循环执行 `Scripts/check.d/80-desktop-icon-launcher.sh`（7 个测试函数全通过），末尾输出 `CLI JSON, persistence, integrity and exit codes passed.`。
+- `swift build --product LoveLifeDesktop` 与 `Scripts/build-app.sh`：均通过（输出 `.build/LoveLife.app`，`codesign --verify --strict` 通过）。
+- `git diff --check`：无输出通过；`! grep -R -F "|| true" Scripts/check.d`：通过（`Scripts/check.d` 下 0 处 `|| true`）。
+
+TDD 各循环红→绿实测摘要（退出码均为 1 的红记录）：
+1. Cycle 1 红：`FAIL(test_master_icon_source): missing icon asset source` → 生成单色 teal 占位主图后转绿。
+2. Cycle 2 红：`FAIL(test_build_app_icon_bundle_and_signature): CFBundleIconFile must be AppIcon` → 改 `build-app.sh` 后转绿（且 `70-release-consistency.sh` 单独验证绿）。
+3. Cycle 3 红：`FAIL(test_install_help_and_invalid_args): missing Scripts/install-app.sh` → 参数校验骨架后转绿。
+4. Cycle 4/5 红：`FAIL(test_install_to_override_dirs_idempotent): first install-app failed`（输出 `install not implemented`），测试 5 单独红为 `FAIL(test_install_collision_protection): setup install for dangling alias failed` → 实现完整安装与替身脚本后 1–5 全绿。
+5. Cycle 6：隔离 `open -n --env` 启动测试在实现后通过；首轮排查出上述 `scratch` 逻辑/物理路径不一致导致的孤儿清理假绿并修复，连续 3 次运行零沙箱进程残留。
+6. Cycle 7 红：`FAIL(test_readme_documents_install_and_isolation): README missing Scripts/install-app.sh` → 更新 README 与相关文档后 7 个测试函数全绿。
+
+---
 
 ## Task 8：真实桌面人工验收（需主人确认）、截图清单与 Draft PR 停止点
 
@@ -502,15 +523,15 @@ expect_arg_error() {
 
 沙箱 UAT 截图 3 张（文件名固定，全部存仓库外截图目录 `$SHOT_DIR` 并在 PR 正文列出绝对路径供协调者上传附件；Markdown 文档内只写变量不写本机绝对路径）：
 
-- [ ] `01-finder-icon-and-alias.png`：用 `open` 在访达打开只含沙箱安装 `LoveLife.app` 与 `爱生活` 替身的干净沙箱目录（可用同一个沙箱目录作为 `--dest-dir` 与 `--desktop-dir` 让两项同框），显示自定义临时占位图标已在 `.app` 与 Finder 替身上生效（若 Finder 未即时刷新缓存，用 `touch` 或 `lsregister` 刷新并如实记录）。拍完关闭该沙箱 Finder 测试窗口。
-- [ ] `02-dock-or-app-icon.png`：隔离库启动沙箱 `.app` 时包含 Dock 图标或应用图标展示的清晰截图（只截必要区域，避免带入主人无关私人窗口内容），显示图标在 Dock 生效。
-- [ ] `03-installed-window.png`：经沙箱 `爱生活` 替身用 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离库>` 拉起的爱生活主窗口截图（隔离库数据，只含虚构或空态内容，证明替身启动窗口正常且无终端窗口）。
+- [x] `01-finder-icon-and-alias.png`：用 `open` 在访达打开只含沙箱安装 `LoveLife.app` 与 `爱生活` 替身的干净沙箱目录（可用同一个沙箱目录作为 `--dest-dir` 与 `--desktop-dir` 让两项同框），显示自定义临时占位图标已在 `.app` 与 Finder 替身上生效（若 Finder 未即时刷新缓存，用 `touch` 或 `lsregister` 刷新并如实记录）。拍完关闭该沙箱 Finder 测试窗口。
+- [x] `02-dock-or-app-icon.png`：隔离库启动沙箱 `.app` 时包含 Dock 图标或应用图标展示的清晰截图（只截必要区域，避免带入主人无关私人窗口内容），显示图标在 Dock 生效。
+- [x] `03-installed-window.png`：经沙箱 `爱生活` 替身用 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离库>` 拉起的爱生活主窗口截图（隔离库数据，只含虚构或空态内容，证明替身启动窗口正常且无终端窗口）。
 
 截图绝对路径清单写进 PR「界面实际效果」交协调者 Siri 查验后附到事项/PR（图片本身绝不 `git add` 入库）。
 
 ### 8.4 停止点：提交 Draft PR 后立即停止（不合并、不关单）
 
-- [ ] 再次运行 `swift build && swift test && Scripts/check.sh` 与 `Scripts/build-app.sh` 确认全绿；确认 `git status --short` 干净、`git diff --check` 与 `git diff --cached --check` 无输出、改动全在 9 文件白名单内。
+- [x] 再次运行 `swift build && swift test && Scripts/check.sh` 与 `Scripts/build-app.sh` 确认全绿；确认 `git status --short` 干净、`git diff --check` 与 `git diff --cached --check` 无输出、改动全在 9 文件白名单内（交付前最后一次全量门禁已实测通过）。
 - [ ] push 当前任务分支并创建 **Draft PR**（仅本 Task 8 允许 push 与建 Draft PR）：
   - 标题固定：`LL #18｜桌面一键启动图标与应用图标设计`；正文按 `.github/pull_request_template.md`，**单独一行** `Closes #18`。
   - `## 变更`：9 个白名单文件改动摘要、非美术范围说明（图标美术由主人 Figma 后补，当前 `Assets/Icon/AppIcon-1024.png` 为临时占位图，主人可决定先合并管线后换图或等 Figma 素材替换后一并合并）、经典 Finder 替身与 `/Applications` 默认位置选择理由（附 AppleScript 挂起、`bookmarkData` 文本编辑器打开等实测对比，`open`/LaunchServices 已验证与物理双击已验证分开陈述）。

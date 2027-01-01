@@ -23,7 +23,33 @@ export LOVELIFE_DATA_DIR="$(mktemp -d)"
 - `swift test` 运行核心与跨实例组合测试。
 - `Scripts/check.sh` 一次完成构建、测试和全部 `Scripts/check.d/*.sh` 隔离 CLI 验收，包括六进程并发、批量确认、备份恢复和外发字段负例。
 - `swift build --product lovelife` 单独构建 CLI。自动化调用构建出的可执行文件，完整命令、JSON 与退出码见 [CLI 契约](docs/architecture.md#cli)。
-- `Scripts/build-app.sh` 生成本机临时签名的 `.build/LoveLife.app`，没有分发签名或公证。设置上述环境变量后运行 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop`，仍使用隔离库。
+- `Scripts/build-app.sh` 生成本机临时签名的 `.build/LoveLife.app`，没有分发签名或公证；打包时会从 `Assets/Icon/AppIcon-1024.png` 生成多尺寸 `AppIcon.icns` 并写入 `CFBundleIconFile`（当前该 PNG 为临时占位图）。设置上述环境变量后运行 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop`，仍使用隔离库。
+
+## 日常安装与桌面一键启动（含图标说明）
+
+需要在本机免终端启动并使用默认日常库时，在仓库根目录执行：
+
+```sh
+Scripts/install-app.sh
+```
+
+- **做了什么**：脚本构建 `LoveLife.app`、用 `sips` 与 `iconutil` 从 `Assets/Icon/AppIcon-1024.png` 生成 `AppIcon.icns` 放进 `Contents/Resources/`、在 `Info.plist` 写入 `CFBundleIconFile=AppIcon`、完成本机 ad-hoc 签名并通过 `codesign --verify --strict` 严格验证，然后把 App 安装到固定位置 `/Applications/LoveLife.app`，并在桌面 `~/Desktop/爱生活` 生成指向它的经典 Finder 替身（原生替身，不是终端脚本）。
+- **双击行为与数据库**：双击桌面 `爱生活` 替身由系统 LaunchServices 直接打开应用，不弹出终端窗口，不经过 AppleScript 控制访达，也不会注入 `LOVELIFE_DATA_DIR`。因此桌面启动后使用默认日常库 `~/Library/Application Support/LoveLife/LoveLife.sqlite`，与未设置 `LOVELIFE_DATA_DIR` 时的 `lovelife` CLI 共用同一数据库。开发和试用请继续用上面「在临时目录试用」的 `LOVELIFE_DATA_DIR` 隔离步骤。
+- **可重复行为与参数**：重复执行幂等，会更新已安装的 `/Applications/LoveLife.app` 与桌面替身，不会删除桌面其他文件。若桌面已有同名普通文件、目录或符号链接，脚本拒绝覆盖并退出非零（报错首行以 `install-app: ` 开头）；同名悬空旧替身可被重新安装替换。非 admin 用户若对 `/Applications` 无写权限，**不要用 `sudo`**，改用用户级目录：
+  ```sh
+  Scripts/install-app.sh --dest-dir "$HOME/Applications" --desktop-dir "$HOME/Desktop"
+  ```
+  `--dest-dir` 与 `--desktop-dir` 必须是绝对路径（不能为 `/`、不能为空、不能含换行/回车/制表符）；不传时分别默认 `/Applications` 与 `$HOME/Desktop`。不传参数直接运行 `Scripts/install-app.sh` 会真实写入上述默认安装目录与真实桌面替身。安装脚本只放置入口，不会自动打开 App；如需把「爱生活」固定在 Dock，可在打开后右键 Dock 图标选择「在程序坞中保留」。
+- **图标当前为临时占位图（待 Figma 替换）**：当前入库的 `Assets/Icon/AppIcon-1024.png` 是单色青绿圆角方块的**临时占位图**（无图案、无字母、非最终图标）。最终图标由主人在 Figma 绘制，完成后导出 **1024×1024、带 alpha 的 PNG** 直接覆盖同名文件 `Assets/Icon/AppIcon-1024.png`，再重新运行 `Scripts/install-app.sh`（或 `Scripts/build-app.sh`）即可更新图标，构建和安装脚本无需修改。若 Finder 或 Dock 未及时刷新图标缓存，可对已安装的 App 执行 `touch` 刷新修改时间（如 `touch /Applications/LoveLife.app`），必要时在主人同意后手动刷新 LaunchServices 注册。
+
+### 桌面图标与安装的自动测试
+
+- `Scripts/check.sh` 会自动运行 `Scripts/check.d/80-desktop-icon-launcher.sh`。
+- 若要单独运行该子脚本，先执行 `swift build`（确保 `lovelife` 已构建），再执行：
+  ```sh
+  sh Scripts/check.d/80-desktop-icon-launcher.sh "$(swift build --show-bin-path)/lovelife"
+  ```
+- 该测试只在系统临时沙箱目录下调用 `install-app.sh`（显式传 `--dest-dir`、`--desktop-dir` 并加 `HOME` 沙箱兜底），隔离启动一律用 `open -n --env LOVELIFE_DATA_DIR=<临时目录>`，**不会**安装到真实 `/Applications`、**不会**写真实桌面或默认日常库。运行期间会短暂激活测试桌面窗口并可能短暂抢占焦点，测试结束会自动退出测试进程并清理沙箱。
 
 ## 桌面人工复核入口
 
