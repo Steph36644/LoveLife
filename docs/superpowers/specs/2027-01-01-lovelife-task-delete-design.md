@@ -5,6 +5,7 @@
 > 工单：[Steph36644/LoveLife#20](https://github.com/Steph36644/LoveLife/issues/20)（`LL #20｜任务删除功能与测试数据清理`）
 >
 > 配套实施计划：[2027-01-01-lovelife-task-delete-plan.md](../plans/2027-01-01-lovelife-task-delete-plan.md)（两份文档中的公开/内部签名、错误码、CLI JSON、文件白名单与测试函数名必须逐字一致）。
+> - 扩展说明（2027-01-02，LL #23）：本文桌面详情删除入口位置、详情滚动容器、确认弹窗挂载方式及右键菜单/多选范围口径均由该设计（[LL #23 设计文档](2027-01-02-lovelife-task-delete-ux-batch-design.md)，文件名 `2027-01-02-lovelife-task-delete-ux-batch-design.md`）扩展取代；历史验收记录正文保持不变。
 
 ## 1. 背景、目标与非目标
 

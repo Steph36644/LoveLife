@@ -2307,3 +2307,15 @@ G38-b 非鼠标路径规则（与计划 G38 规则原文逐字一致）：
 | 大 `IN` 列表触发 SQLite 变量上限或拼 SQL 注入 | 大批量失败或安全问题 | 固定每 500 个 ID 分块、全部 `?` 占位 + `sqlite3_bind_int64` 绑定、ID 类型本身为 `Int64`；测试 8 覆盖 600 条跨分块场景并做 `integrity_check`/`foreign_key_check` |
 | 右键 `rightMouseDown` 监听与 `.contextMenu` 构建时序 | 菜单项标题 N 与实际删除目标不一致 | 菜单标题与动作共用 `contextDeleteTargetIDs` 纯计算函数，且 `handleRowRightClick` 同步在本地监听器内更新 `taskSelection`；GUI 清单专门测「先多选 3 项 → 右键其中 1 项 → 看菜单显示「删除 3 个任务…」→ 确认删 3 项」与「多选 3 项 → 右键第 4 行未选中项 → 菜单显示「删除任务…」且只删第 4 行」两组交叉场景 |
 | 多选行按 `Esc` 与弹窗/详情 `onExitCommand` 冲突 | Esc 误关详情或误清选择 | 行 `Esc` 仅在 `isFocused && selectedIDs.count > 1` 时返回 `.handled`；`count <= 1` 行返回 `.ignored` 不跨子树触发详情 `.onExitCommand`（详情内 Esc 只由焦点在详情控件时触发）；弹窗打开时键盘焦点在模态弹窗上由弹窗消费 Esc（基线实测 Esc 只关弹窗，改窗口根后 G02 复验确认 Inspector 不被连带关闭） |
+
+---
+
+## 实现与偏差记录（实现阶段回填）
+
+- **契约一致性声明**：契约无偏差，全部 Core/CLI 公开与内部签名、类型名（`TaskSelectionState`、`PendingDeleteItem`、`makeDeleteSafetyBackup`、`deleteTasks`/`deleteTasksIn`）、CLI 参数与 JSON 结构、错误码（`PlannerError` 保持 18 个 case、`schemaVersion`/`user_version` 保持 2、`version`/`CFBundleShortVersionString` 保持 `0.1.0`）、23 文件白名单与测试函数名均按定稿契约实现。设计与计划共享的 22 个 Swift 代码块保持逐字一致。
+- **代码落位说明（非语义微调）**：
+  1. `TaskRowView` 行内「上移」「下移」按钮 `.disabled` 在原有 `index == 0` / `index == orderedIDs.count - 1` 之后以 `|| store.taskSelection.selectedIDs.count > 1` 形式追加多选禁用条件（与左侧勾选按钮同口径，语义与 Step 9.1 完全一致）。
+  2. 详情与多选摘要卡片 `listRowInsets` 当前保持定稿值 `EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)`，尚未微调；待屏幕解锁后在真实窗口（`1120×700` 与最小 `920×560`）按 Step 8.1 核对卡片间距与首屏删除按钮 AX 坐标，若微调将同步改两份文档该数值并回填截图证据。
+  3. `PlannerStore` 新 `select(_:)`、`selectTask(_:)`、`refresh()` 已整体替换基线同名旧实现，旧桌面包装方法 `deleteTask(id:)` 已删除；`setError`/`clearError`/`runMutation`/`saveReview`/`folderTree`/`writeReview`/`updateReview`/`makeDetail`/`loadDetail` 等基线方法均保留单份。`TaskRowView.swift` 未新增 `import AppKit`（现有 `import SwiftUI` 即可解析 `NSEvent`/`NSView`/`NSApp`，编译已验证）。
+- **测试与自动门禁实测**：严格按计划 Task 1→6 顺序逐 Cycle 先红后绿（Cycle 4 保护性测试如实记录首跑即绿，无伪造红），累计测试数实测 `68 → 71 → 74 → 76 → 78`（基线 62 项测试与断言零改动），300 条批量删除 `LL23_PERF batch300_ms` 实测 `11–29 ms`。纯 CLI 子脚本 `10/20/30/40/60/70/85/90` 均 exit 0（`85` 仅第 78 行 1 行 diff，`70` 零改动），`STATIC_TASK7_CHECKS_OK` 与 `STATIC_TASK9_CHECKS_OK` 通过，`Scripts/build-app.sh` exit 0。
+- **GUI 未验证边界（不冒充实测）**：截至本记录回填时，会话 `axq session` 输出 `locked=1 trusted=1`（`CGSSessionScreenIsLocked=1`，屏幕锁定）。按安全闸硬规则未投递任何鼠标键盘事件、未启动桌面 GUI 做点击验收；因此 D1–D15、R1–R6、G 矩阵全部 39 项场景条目（含 G21b 与 G38-a/b 分支）、含 `80` 的 `Scripts/check.sh` 一次完整全绿与 PR 8 张截图均**留待解锁会话（阶段 B）实测**，实测结果将在解锁执行后补记。

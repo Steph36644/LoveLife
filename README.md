@@ -22,7 +22,7 @@ export LOVELIFE_DATA_DIR="$(mktemp -d)"
 
 - `swift test` 运行核心与跨实例组合测试。
 - `Scripts/check.sh` 一次完成构建、测试和全部 `Scripts/check.d/*.sh` 隔离 CLI 验收，包括六进程并发、批量确认、备份恢复和外发字段负例。
-- 取消（`cancel`）保留任务记录；永久删除用 `.build/debug/lovelife --json delete <id>`（返回删除前快照，删除后 `task`/`list` 均查不到、`status.taskCount` 减少；关联行动与子任务保留并仅解除归属）。桌面端选中任务后可在详情面板底部「删除任务」区点「删除任务…」并在二次确认弹窗中确认永久删除。物理删除不可恢复，测试清理时可用循环逐个 `delete` 刚创建的测试任务 ID。
+- 取消（`cancel`）保留任务记录；永久删除在 Core/CLI 支持 `lovelife [--json] delete <id> [<id>...]`（单 ID 返回删除前快照对象，多 ID 按首次出现顺序去重后返回删除前快照数组；参数或 flag 错误报 `usage` exit 2，任一 ID 不存在报 `not_found` exit 2 且整批回滚零删除；关联行动与子任务不会被删除，仅解除归属）。桌面端可在任务行右键菜单点「删除任务…」，或在详情「状态与时间」区点「删除任务…」，与「取消任务」分组区分；列表支持普通单击单选、`Shift + 点击` 从锚点连续范围选择、`⌘ + 点击` 切换单项选中、当前列表 `⌘A` 全选（`⌘A` 仅作用当前列表完整 `orderedIDs` 数组，输入框聚焦时不抢文本全选，多选时行勾选/上下移/重排与改期等编辑项禁用）。桌面每次永久删除均弹一次确认弹窗，显示目标数量、不可恢复警示、「解除归属」说明，并明确提示「本机保护 → 从备份恢复…」会把整个数据库回滚到备份时点（不是只找回被删任务，备份之后的其他新增和修改也会一并回退，恢复前会再次确认）。桌面所有永久删除均有确认弹窗并在删除前自动备份（恢复为整库回滚）。CLI `delete` 为供脚本/Agent 使用的非交互命令，不弹确认也不自动写备份，重要批量清理前请先执行 `lovelife backup`。
 - `swift build --product lovelife` 单独构建 CLI。自动化调用构建出的可执行文件，完整命令、JSON 与退出码见 [CLI 契约](docs/architecture.md#cli)。
 - `Scripts/build-app.sh` 生成本机临时签名的 `.build/LoveLife.app`，没有分发签名或公证；打包时会从 `Assets/Icon/AppIcon-1024.png` 生成多尺寸 `AppIcon.icns` 并写入 `CFBundleIconFile`（该 PNG 为主人 Figma 正式图标的 1024×1024 资产）。设置上述环境变量后运行 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop`，仍使用隔离库。
 
@@ -45,7 +45,7 @@ Scripts/install-app.sh
 
 ### 桌面图标与安装的自动测试
 
-- `Scripts/check.sh` 会构建并测试后自动运行全部 `Scripts/check.d/*.sh` 子脚本（含本工单的 `80-desktop-icon-launcher.sh` 与删除功能的 `85-task-delete.sh`）。合并含任务删除的主线后 `swift test` 当前为 62 项测试。
+- `Scripts/check.sh` 会构建并测试后自动运行全部 `Scripts/check.d/*.sh` 子脚本（含 `80-desktop-icon-launcher.sh`、删除功能的 `85-task-delete.sh` 与多 ID 批量删除契约的 `90-task-delete-batch.sh`）。合入本工单后 `swift test` 当前为 78 项测试。
 - 若要单独运行该子脚本，先执行 `swift build`（确保 `lovelife` 已构建），再执行：
   ```sh
   sh Scripts/check.d/80-desktop-icon-launcher.sh "$(swift build --show-bin-path)/lovelife"
