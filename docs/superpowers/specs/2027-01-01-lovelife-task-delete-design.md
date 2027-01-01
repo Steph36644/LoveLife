@@ -1,6 +1,6 @@
 # LoveLife 任务删除功能设计（LL #20）
 
-> 2027-01-01 起草 · 路径 B（先建工单 #20 后补设计）· 当前状态：**待协调者 Siri 组织审阅定稿，定稿前不进入代码实现**。
+> 2027-01-01 起草 · 路径 B（先建工单 #20 后补设计）· 2027-01-01 已按审阅结论落实修订 · 当前状态：**审阅修订已落实，待 Siri 核对 diff 定稿；定稿前不进入代码实现**。
 >
 > 工单：[Steph36644/LoveLife#20](https://github.com/Steph36644/LoveLife/issues/20)（`LL #20｜任务删除功能与测试数据清理`）
 >
@@ -30,8 +30,8 @@
 
 - Core 提供公开删除方法与遵循 `...In` 约定的内部实现，在单个写事务内处理全部外键 `ON DELETE RESTRICT` 约束。
 - CLI 提供 `lovelife [--json] delete <id>`，遵循既有 `--json`、stdout/stderr 与退出码契约。
-- 桌面详情面板提供带防误删确认弹窗的删除入口，并同步提供任务行右键删除入口；删除后列表、收集箱、详情选中态、Inspector 与 CLI 重读一致。
-- 归档清单只读规则在桌面端对删除同样生效；自动化测试与隔离 CLI 脚本覆盖全部验收底线。
+- 桌面详情面板提供带防误删确认弹窗的「删除任务…」入口（本任务范围收敛到详情面板，不新增任务行右键菜单的删除项）；删除后列表、收集箱、详情选中态、Inspector 与 CLI 重读一致。
+- 归档清单只读规则在桌面端对删除同样生效（与详情现有 `isReadOnly` 口径一致）；自动化测试与隔离 CLI 脚本覆盖全部验收底线。
 
 ### 1.4 非目标（明确不做）
 
@@ -171,6 +171,7 @@ internal func deleteTaskRow(id: Int64) throws
 
 - `deleteTaskEvents`：`DELETE FROM task_events WHERE task_id = ?`，`sqlite3_bind_int64` 绑定，`sqlite3_step == SQLITE_DONE` 否则抛 `PlannerError.storageUnavailable`。
 - `deleteTaskRow`：`DELETE FROM tasks WHERE id = ?`，`sqlite3_bind_int64` 绑定，`sqlite3_step == SQLITE_DONE` 且 `sqlite3_changes(db) == 1` 否则抛 `PlannerError.storageUnavailable`（步骤 1 已在同一写事务内确认行存在，`!= 1` 代表存储层异常）。`db` 在 `SQLiteStore` 中为 `internal let`，同模块扩展可直接使用。
+- 两条 SQL 均通过 `withStatement` 执行：其内部已负责 `sqlite3_finalize`，闭包内不要再调用 `sqlite3_finalize`。
 
 不修改 `Store+Tasks.swift`：直接复用其中已有的 5 个 `internal` 方法：
 
@@ -210,7 +211,7 @@ SQL 只出现在 `SQLiteStore` 扩展文件内，符合 `architecture.md`「SQLi
 
 语法：`lovelife [--json] delete <id>`。
 
-- 在 `Sources/LoveLifeCLI/CLI+Tasks.swift` 的 `TaskCommands.commands` 集合中加入 `"delete"`，在 `switch command` 中新增分支并完整复用既有 `singleID(options)`（`CLI+Tasks.swift:239-243`）。`singleID` 依次完成三件事：
+- 在 `Sources/LoveLifeCLI/CLI+Tasks.swift` 的 `TaskCommands.commands`（`Set<String>`）集合中追加 `"delete"`，在 `switch command` 中新增分支并完整复用既有 `singleID(options)`（`CLI+Tasks.swift:239-243`）。`singleID` 依次完成三件事：
   1. `guard options.positionalArgs.count == 1 else { options.usageError() }`：缺参数或传多个位置参数均报 `usage` exit 2。
   2. `allow(options, values: [])`（默认 `bools` 为空）：任何 value flag（如 `--title`、`--date`）或 bool flag（如 `--clear`）都报 `usage` exit 2；未知 flag（如 `--force`、`--bogus`）在 `CLIOptions.parse` 阶段已置 `options.invalid = true`，在 `TaskCommands.run` 第 27 行直接报 `usage` exit 2。
   3. `parseID` 用 `Int64(raw)`：非整数（`abc`、`1.5`）或超出 `Int64` 范围溢出（`99999999999999999999999999`）返回 `nil` → `usage` exit 2。
@@ -224,7 +225,7 @@ SQL 只出现在 `SQLiteStore` 扩展文件内，符合 `architecture.md`「SQLi
 | `lovelife --json delete <不存在ID>`、`delete 0`、重复删已删 ID | Core `.notFound` | 2 / `not_found`（stdout 空，stderr 一行 JSON） |
 | `lovelife --json delete`（漏 `<id>`）或 `delete 1 2` | `singleID` 拦截 | 2 / `usage` |
 | `lovelife --json delete abc` / `delete 1.5` / 超 `Int64` 溢出数字 | `Int64` 解析失败 | 2 / `usage` |
-| `lovelife --json delete <id> --title x` / `--clear` / `--unknown-flag` | flag 白名单拦截 | 2 / `usage` |
+| `lovelife --json delete <id> --title x` / `--notes x` / `--clear` / `--clear-notes` / `--unknown-flag` | flag 白名单拦截 | 2 / `usage` |
 | `lovelife --json delete -1` | `CLIOptions.parse` 默认 `allowNegativeNumberPositionals: false`，`-1` 以 `-` 开头被判非法 flag（与既有 `task -1` 一致） | 2 / `usage` |
 | `lovelife --json delete -- <正整数ID>` | `--` 后字面位置参数，正常删除 | 0 |
 | `--json` 位置 | 遵循全局规则：首个 `--` 前可重复幂等 | 同 `--json` 契约 |
@@ -239,14 +240,14 @@ SQL 只出现在 `SQLiteStore` 扩展文件内，符合 `architecture.md`「SQLi
 case "delete":
     let id = singleID(options)
     let task = try await service.deleteTask(id: id)
-    try options.write(task, text: "已删除 #\(task.id)  \(task.title)")
+    try options.write(task, text: "已删除 #\(task.id) \(task.title)")
 ```
 
 - `--json` 输出：被删前 `TaskRecord` 的 JSON，序列化设置沿用 `CLIOptions.writeStatic`（`sortedKeys` + `withoutEscapingSlashes`、`dateEncodingStrategy = .iso8601`）。键规则与 `add`/`task` 一致：必有键为 `id`、`title`、`notes`、`status`、`createdAt`、`position`、`revision`；可选键 `completedAt`、`cancelledAt`、`scheduledStart`、`scheduledEnd`、`weekKey`、`monthKey`、`listID`、`weekGoalID`、`parentTaskID` 仅在非 `nil` 时出现。末尾单个换行 `\n`。exit 0 即代表物理删除事务已提交。
   - 示意（仅示意键形态，实际键序按 sortedKeys，且此例省略了所有为 nil 的可选键）：
     `{"createdAt":"2027-01-01T00:00:00Z","id":3,"notes":"虚构备注","position":3,"revision":1,"status":"open","title":"临时任务"}`
   - 注意：快照反映**删除前**的值（例如删除前刚被解除过什么是不存在的——被删任务自身的 `weekGoalID`/`parentTaskID` 保持其被删前值，不因为解除别人对它的引用而改动快照）。其他任务对本次删除的感知通过 `task`/`list`/`history` 重读获得。
-- 非 JSON 文本输出一行：`已删除 #<id>  <title>`（`#<id>` 与 `<title>` 之间是**两个空格**，与 `CLI+Tasks.swift:55` 的 `"已添加 #\(task.id)  \(task.title)"` 格式完全对仗）。因为 Core 标题校验禁止换行/换行符，文本输出严格为单行、末尾一个 `\n`，且不含任何机器绝对路径。
+- 非 JSON 文本输出一行：`已删除 #<id> <title>`（`#<id>` 与 `<title>` 之间是**一个单空格**，如 `已删除 #3 临时任务`，按审阅定稿统一为单空格格式）。因为 Core 标题校验禁止换行/换行符，文本输出严格为单行、末尾一个 `\n`，且不含任何机器绝对路径。
 - 失败输出：沿用 `LoveLifeCLI.main` 的 `catch let e as PlannerError`，stdout 为空、stderr 单行 `{"error":...,"message":...}`（`--json` 时）。
 
 ### 5.3 是否需要 `--yes`/`--force` 交互确认
@@ -256,7 +257,7 @@ case "delete":
 - CLI 是外部 Agent 与脚本的唯一入口，stdin 交互提示在管道/子进程调用中会直接阻塞卡死脚本。`delete <id>` 必须显式给出单个整数任务 ID，本身就是定向的显式操作（类似 `task <id>` 的精确寻址，但带破坏性语义）。
 - 防误删的职责分两层落实：
   - 桌面（人类操作）：强制 `.confirmationDialog` 二次确认（见 §6）。
-  - 外部 Agent（CLI）：按需求 R14 与 `architecture.md` 的协作纪律，Agent 删除前应先用 `lovelife --json task <id>` 读取目标任务、向用户说明拟删范围与「永久删除不可恢复」并取得确认后再调用 `delete`；测试清理脚本删除的是刚由脚本自己记录下来的 ID 集合，无需再交互。此纪律写进 `architecture.md` CLI 命令表与 `--help` 行说明（`--help` 保持简短提示，详细规则放契约文档）。
+  - 外部 Agent（CLI）：参照 R14『提议→确认』精神与删除不可恢复的边界，Agent 删除前应先用 `lovelife --json task <id>` 读取目标任务、向用户说明拟删范围与「永久删除不可恢复」并取得确认后再调用 `delete`（具体交互说明遵循 `architecture.md` 的协作约定）；测试清理脚本删除的是刚由脚本自己记录下来的 ID 集合，无需再交互。此纪律写进 `architecture.md` CLI 命令表与 `--help` 行说明（`--help` 保持简短提示，详细规则放契约文档）。
 
 ### 5.4 `LoveLifeCLI.swift` 帮助文本与既有脚本兼容性核实
 
@@ -279,51 +280,57 @@ case "delete":
 
 ### 6.1 入口位置与文件边界
 
-本设计做**两个入口**，均调用同一个 `PlannerStore.deleteTask(id:)` 与同一套确认弹窗文案：
+本设计只做**一个入口：任务详情面板 `TaskDetailView.swift`**（满足 Issue #20「桌面提供删除入口与确认提示」的验收底线）。为降低列表行内 `DisclosureGroup` label 复用、行卸载时弹窗状态变量失效等风险并缩小改动面，本任务**不在任务行 `.contextMenu` 增加删除项**；`Sources/LoveLifeDesktop/TaskRowView.swift` 明确**不改动**（列入禁止改动清单）。同时 `PlannerView.swift`、`PeriodPlanView.swift`、`ListTasksView.swift`、`DayPlanView.swift`、`InboxView.swift` 等所有其他桌面视图文件也**零改动**。
 
-1. **入口一（必做最低标准）：任务详情面板 `TaskDetailView.swift`**。
-   - 位置：在 `body` 的 `VStack` 中放在 `historySection` **之后**的独立 `deleteSection`（不塞进 `statusSection` 的「完成/取消任务」`HStack`，避免与状态按钮混淆，也与「取消」明确区分）。
-   - **SwiftUI 门控关键细节**：`detailsSection`～`subtasksSection` 外层各自挂了 `.disabled(isReadOnly)`。SwiftUI 中子视图调用 `.disabled(false)` **不能**覆盖祖先 `.disabled(true)`。因此 `deleteSection` 必须作为这些 section 的平级兄弟节点放在 `VStack` 中（不放进任何已挂 `.disabled(isReadOnly)` 的 section 内），并在按钮自身显式写 `.disabled(store.isBusy || isReadOnly)`。
-   - 按钮：`Button("删除任务…", role: .destructive) { showingDeleteConfirmation = true }`，带 `.accessibilityLabel("删除任务…")`，下方配一行辅助说明「永久删除不可恢复；只想停止做这件事时请用上方「取消任务」。」。
-2. **入口二（本设计一并纳入）：任务行右键菜单 `TaskRowView.swift`**。
-   - 在现有 `.contextMenu` 末尾加分隔线与 `Button("删除任务…", role: .destructive)`，门控 `.disabled(store.isBusy || !allowsEditing)`。
-   - **不改 `TaskRowView` 的初始化签名，不新增 `onDelete` 回调参数**：`TaskRowView` 已经通过 `@Environment(PlannerStore.self) private var store` 拿到 Store，直接新增内部 `@State private var showingDeleteConfirmation = false` 并在 `body` 根部挂自己的 `.confirmationDialog` 即可。因此所有调用点——`PeriodPlanView.swift:150`、`ListTasksView.swift:71`、`DayPlanView.swift`、`InboxView.swift`——**全部零改动**，`PlannerView.swift` 也零改动。对 T5 视图无回调签名影响。
-   - 右键删除一个**非当前选中**的行时，`selectedTaskID` 不等于被删 `id`，Store 清理逻辑不会关闭或清空当前正在查看的其他任务详情（只刷新列表）。右键菜单在 `PeriodPlanView` 的行复用不受影响（默认 `allowsEditing = true`；归档清单在 `ListTasksView` 传入 `allowsEditing: !isArchived`，删除项随之为 `false` 禁用）。
+详情面板入口规格：
 
-### 6.2 防误删确认弹窗（两处完全一致）
+- **位置**：在 `TaskDetailView.body` 的 `VStack` 中放在 `historySection` **之后**的独立平级 `deleteSection`。`TaskDetailView` 的实际 `VStack` 顺序是 `header` → `detailsSection`（标题与备注）→ `statusSection`（状态与时间，含「完成/取消任务」）→ `scheduleSection`（排期）→ `listSection`（归属清单）→ `relationSection`（周目标与周期归属）→ `subtasksSection`（子任务）→ `historySection`（历史记录）→ 末尾条件提示。`deleteSection` 作为 `VStack` 的平级末尾子项插在 `historySection` 之后，不塞进 `statusSection` 的「完成/取消任务」`HStack`，避免与状态按钮混淆、也与「取消」明确区分。
+- **SwiftUI 门控关键细节**：`detailsSection`～`subtasksSection` 外层各自挂了 `.disabled(isReadOnly)`。SwiftUI 中子视图调用 `.disabled(false)` **不能**覆盖祖先 `.disabled(true)`。因此 `deleteSection` 必须作为这些 section 的平级兄弟节点放在 `VStack` 中（不放进任何已挂 `.disabled(isReadOnly)` 的 section 内），并在按钮自身显式写 `.disabled(store.isBusy || isReadOnly)`。
+- **按钮**：`Button("删除任务…", role: .destructive) { showingDeleteConfirmation = true }`，带 `.accessibilityLabel("删除任务…")`，下方配一行辅助说明「永久删除不可恢复；只想停止做这件事时请用上方「取消任务」。」。
 
-统一使用 `.confirmationDialog`（macOS 原生确认对话框样式），参数如下：
+### 6.2 防误删确认弹窗（详情面板唯一入口）
+
+使用 `.confirmationDialog`（macOS 原生确认对话框样式），挂在 `TaskDetailView` 根 `ScrollView` 修饰链上，参数如下：
 
 - `isPresented: $showingDeleteConfirmation`，`titleVisibility: .visible`
 - 标题（精确字符串）：`永久删除这个任务？`
-- message（精确字符串，两处一致）：
+- message（精确字符串）：
   `永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。`
-  （详情面板中 `detail.goalActions`/`detail.subtasks` 的数量属于辅助信息，但为保证两处文案与测试核对口径完全一致，统一使用上述固定文案，不拼动态数量，避免删除瞬间数组变化造成文案跳动。）
-- 按钮 1：`Button("永久删除", role: .destructive)`，动作 `Task { await store.deleteTask(id: task.id) }`。
+  （使用固定文案，不拼动态数量，避免弹窗展示期间关联数组刷新造成文案跳动。）
+- 按钮 1（带防御性 guard 的精确闭包）：
+  ```swift
+  Button("永久删除", role: .destructive) {
+      guard !store.isBusy, !isReadOnly else { return }
+      Task { await store.deleteTask(id: task.id) }
+  }
+  ```
+  为什么闭包内还要 `guard`：确认弹窗打开期间视图仍可能响应后台状态变化，若此时已有别的写操作在进行（`store.isBusy == true`）或用户已通过侧栏切换到已归档清单视图使 `isReadOnly` 变为 `true`，点「永久删除」也应直接早退、不发起删除；这与按钮自身的 `.disabled(store.isBusy || isReadOnly)` 构成双保险。注意此处的 `isReadOnly` 含义与 `TaskDetailView` 现有计算属性完全一致（见 §6.4）：它取决于 `store.selection` 当前是否停在某个已归档清单视图，**不是**「任务属于归档清单就在任何视图下都禁用」。
 - 按钮 2：`Button("取消", role: .cancel) {}`，只关闭弹窗，不写任何数据。
 
 交互保证：把 `showingDeleteConfirmation = true` 作为「删除任务…」按钮唯一动作；**打开弹窗前不调用 `service.deleteTask`、不调用 `runMutation`、不改任何库内数据**。点击「取消」、按 Esc 或点击弹窗外关闭后，`showingDeleteConfirmation` 复位为 `false`，目标任务、列表、选中态与详情原样不动。
 
-布局示意（文字参考图，非实测截图）：
+布局示意（文字参考图，非实测截图；严格对应 `TaskDetailView` 的 `VStack` 顺序，status 在前、history 在后，`deleteSection` 在 `historySection` 之后）：
 
 ```text
-Inspector 任务详情（底部新增独立分区）           任务行右键菜单（末尾新增）
-┌────────────────────────────┐               ┌──────────────────────┐
-│ 历史记录                    │               │ 查看详情              │
-│ ...                        │               │ ...                  │
-│ 状态/排期/归属/子任务        │               │ 取消任务 / 重新打开     │
-│                            │               │ ──────────────────── │
-│ 删除任务                    │   点击弹出     │ 删除任务…（红，可禁用） │
-│ 永久删除不可恢复；只想停止…  │ ───────────▶ │                      │
-│ [ 删除任务… ]（红/破坏性）   │               └──────────────────────┘
-└────────────────────────────┘               弹窗：永久删除这个任务？
-                                             永久删除后不可恢复（取消任务仍会保留记录）。…
-                                             [永久删除（红）]  [取消]
+Inspector 任务详情（TaskDetailView VStack 自上而下）
+┌────────────────────────────────────────┐
+│ header：任务 #N（右上关闭详情）          │
+│ 标题与备注（detailsSection）            │
+│ 状态与时间（statusSection：完成/取消任务）│
+│ 排期 / 归属清单 / 周目标 / 子任务        │
+│ 历史记录（historySection）              │
+│ ────────────────────────────────────── │
+│ 删除任务（deleteSection，平级新增）      │      ┌──────────────────────────────────┐
+│ 永久删除不可恢复；只想停止…              │ 点击  │ 永久删除这个任务？                │
+│ [ 删除任务… ]（红/破坏性，按 isBusy/      │ ───▶ │ 永久删除后不可恢复（取消任务仍会保留│
+│   isReadOnly 禁用）                     │ 弹出  │ 记录）。关联的日行动与子任务不会被…│
+└────────────────────────────────────────┘      │ [永久删除（红，带 guard）] [取消]  │
+                                                └──────────────────────────────────┘
 ```
 
 ### 6.3 删除成功后 Store 状态清理（`PlannerStore.swift`）
 
-在 `PlannerStore` 新增专用方法（不复用裸 `runMutation` 直接删而不预清详情，原因见后）：
+在 `PlannerStore` 新增专用方法。该方法**自行管理 `isBusy`**（首行 `guard !isBusy` 防御早退 + 方法内 `isBusy = true` / `defer { isBusy = false }`），**不复用也不调用 `runMutation`**：避免先设 `isBusy = true` 再去 `await runMutation` 时撞上 `runMutation` 内部的 `guard !isBusy` 导致删除操作被静默跳过的「自锁早退」问题。同时删除成功后调用现有 `await selectTask(nil)` 做选中态与 Inspector 清理，不手写 `detailGeneration` 等字段：
 
 ```swift
 @discardableResult
@@ -335,10 +342,7 @@ func deleteTask(id: Int64) async -> Bool {
         _ = try await service.deleteTask(id: id)
         goalTitleCache[id] = nil
         if selectedTaskID == id {
-            detailGeneration += 1
-            selectedTaskID = nil
-            selectedTaskDetail = nil
-            setInspectorPresented(false)
+            await selectTask(nil)
         }
         await refresh()
         return true
@@ -349,20 +353,18 @@ func deleteTask(id: Int64) async -> Bool {
 }
 ```
 
-为什么这样设计：
+为什么这样设计（执行顺序与并发核对）：
 
-- **彻底清理 Inspector 与选中态**：`selectedTaskID == id` 时先 `detailGeneration += 1`（使任何在途 `selectTask`/`makeDetail` 旧结果因 `generation != detailGeneration` 而失效，不会把已删详情回填进来），同时置 `selectedTaskID = nil`、`selectedTaskDetail = nil`、调用现有 `setInspectorPresented(false)`。`PlannerView` 的 `.inspector(isPresented:)` 绑定读取 `isInspectorPresented` 立即关闭面板，即使短暂渲染也不会再看到 `任务 #N` 的旧详情（`selectedTaskDetail` 已为 `nil`）。
-- **不完全依赖 `refresh()` 里的 `wasNotFound` 分支**：`refresh()` 在 `loadDetail` 返回 `wasNotFound` 时确实也会清 `selectedTaskID` 和 `isInspectorPresented`（`PlannerStore.swift:214-221`），但它要求 `detailGeneration == expectedDetailGeneration` 与 `detailID == selectedTaskID` 等条件同时成立，且在 `refresh` 期间详情面板短暂仍处于展示态。预先主动清理更确定、即时、无副作用。
-- **非选中删除不误伤当前详情**：右键删除其他任务时 `selectedTaskID != id`，不动当前选中详情与 Inspector，仅 `refresh()` 刷新 `inbox`（收集箱内容与隐含的收集箱计数来源）、`dayPlan`/`periodPlan`/`listItems` 与目录缓存。`refresh()` 成功后自动清空旧 `errorMessage`。
-- **失败时原任务与界面不丢**：`service.deleteTask` 抛错（如 `.storageUnavailable` 或已被外部进程删除的 `.notFound`）时进入 `catch`，调用现有 `setError(error.localizedDescription)` 设置 `errorMessage`（`isShowingStaleData = false`），**不清除** `selectedTaskID`/`selectedTaskDetail`、不关 Inspector，`inbox`/`dayPlan` 等缓存原样保留；返回 `false`。`TaskDetailView.subtasksSection` 与 `PlannerView` 顶部错误横幅已有 `store.errorMessage` 展示通道，删除前若是通过详情面板触发且删除区也展示 `store.errorMessage`（可复用现有红色错误文本展示方式或顶部横幅），错误均可见。若 `isBusy` 时重复点击，按钮已被 `disabled` 拦截且方法首行 `guard !isBusy` 兜底。
-- 任务详情中若有未保存的标题/备注草稿：删除的是整行任务，成功后 `TaskDetailView` 随 `selectedTaskDetail = nil` 卸载，草稿自然丢弃；不为已删任务写回 `updateTask`。周期复盘草稿不受删除任务影响（`reviewDraft` 不动，且 Core 删除不动 `period_records`）。
+- **`isBusy` 生命周期自洽、无嵌套守卫**：首行 `guard !isBusy else { return false }` 与确认弹窗按钮的 `guard !store.isBusy` 配合（Store 方法返回 `Bool`，忙碌时早退值为 `false`）。进入后 `isBusy = true` 并由 `defer { isBusy = false }` 统一复位；方法体只直接 `try await service.deleteTask(id: id)`，不调用 `runMutation`（因此不会在 `isBusy == true` 时嵌套触发 `runMutation` 的早退），也不再调 `isBusy` 守卫类 mutation 方法。`defer` 在函数返回前执行，即 `await refresh()` 期间 `isBusy` 仍为 `true`——这与现有 `runMutation` 中 `await refresh()` 在 `defer` 复位前执行的行为完全一致，`refresh()` 本身不检查 `isBusy` 可正常工作。
+- **统一走 `await selectTask(nil)` 清理选中态与 Inspector（I2）**：若 `selectedTaskID == id`（当前详情面板查看的正是被删任务），调用 `await selectTask(nil)`。现有 `selectTask(_ id: Int64?)` 的 `nil` 分支（`PlannerStore.swift:246-253`）会同步递增 `detailGeneration`、置 `selectedTaskID = nil` 与 `selectedTaskDetail = nil` 并设 `isInspectorPresented = false`：递增 `detailGeneration` 使任何在途 `makeDetail` 旧结果因 generation 不匹配而失效、不会回填已删详情；`nil` 分支直接 `return`，不调用 `saveDirtyReviewIfNeeded()`（不写复盘草稿）也没有内部挂起点。由于 `detailGeneration` 递增和字段清空都在 `await selectTask(nil)` 内先完成，随后 `await refresh()` 读到的 `selectedTaskID` 已是 `nil`（`loadDetail(id: nil)` 返回 `(nil, false)`），不会残留 `任务 #N` 旧详情，`PlannerView` 的 Inspector 立即关闭。
+- **非当前选中任务被删时不动当前选中**：若 `selectedTaskID != id`（Store 层保留该通用安全行为），跳过 `selectTask(nil)`，保持当前 `selectedTaskID`、`selectedTaskDetail` 与 Inspector 不动，只执行 `await refresh()` 刷新 `inbox`（收集箱内容与计数来源）、`dayPlan`/`periodPlan`/`listItems` 与目录缓存。`refresh()` 成功后自动清空旧 `errorMessage`。本期桌面唯一入口在详情面板，因此 UI 触发时正常路径走的就是 `selectedTaskID == id` 分支。
+- **失败时原任务与界面不丢**：`service.deleteTask` 抛错（如 `.storageUnavailable` 或已被外部进程删除的 `.notFound`）时进入 `catch`，调用现有 `setError(error.localizedDescription)` 设置 `errorMessage`（`isShowingStaleData = false`），**不清除** `selectedTaskID`/`selectedTaskDetail`、不关 Inspector，`inbox`/`dayPlan` 等缓存原样保留；返回 `false`。删除区直接展示 `store.errorMessage`（同时 `PlannerView` 顶部/详情子任务区也展示错误），用户可见原因。若 `isBusy` 时重复触发，弹窗闭包 `guard !store.isBusy` 与 Store 首行 `guard !isBusy` 双重拦截。
+- 任务详情中若有未保存的标题/备注草稿：删除的是整行任务，成功后 `await selectTask(nil)` 清空 `selectedTaskDetail`，`TaskDetailView` 随之卸载，本地标题/备注草稿自然丢弃（`selectTask(nil)` 只处理周期复盘草稿的 nil 早退分支，不会把未保存任务标题写回已删任务）。周期复盘草稿不受删除任务影响（`reviewDraft` 不动，且 Core 删除不动 `period_records`）。
 
 ### 6.4 归档清单只读一致性
 
 - Core/CLI 层：`deleteTask` 与现有 `complete`/`cancel`/`reschedule` 一致，不在 Core 额外拦截「属于已归档清单的任务」（现有 Core 状态变更同样不检查清单归档，归档只读是桌面展示层约束）。CLI 显式按 ID 删除归档清单内的任务也允许。
-- 桌面层严格只读：
-  - 详情面板：`TaskDetailView` 现有 `isReadOnly`（`if case .list(let id) = store.selection { return store.collection(id: id)?.archived ?? false }`）为 `true` 时，删除按钮 `.disabled(store.isBusy || isReadOnly)` 禁用。
-  - 任务行右键：`ListTasksView` 传入 `allowsEditing: !isArchived`，归档清单内右键「删除任务…」为 `.disabled(store.isBusy || !allowsEditing)` 禁用。
+- 桌面层口径与 `TaskDetailView` 现有 `isReadOnly` 严格一致：`isReadOnly` 的代码实现为 `if case .list(let id) = store.selection { return store.collection(id: id)?.archived ?? false }`，即**当前处于已归档清单视图时禁用（与详情现有 `isReadOnly` 口径一致）**——只有当侧栏当前选中位置是某个已归档清单（`store.selection == .list(archivedListID)`）时 `isReadOnly` 才为 `true`。如果用户在日计划或收集箱视图中通过其他列表看到了一条原属归档清单、但因跨维度显示的任务，只要当前不在已归档清单视图，`isReadOnly` 为 `false`，与现有状态/编辑按钮口径保持一致，不做额外拦截。满足条件时按钮 `.disabled(store.isBusy || isReadOnly)` 禁用，且弹窗确认闭包 `guard !store.isBusy, !isReadOnly` 二次兜底。
 
 ## 7. 负责文件白名单（实现阶段）
 
@@ -377,15 +379,14 @@ func deleteTask(id: Int64) async -> Bool {
 | `Tests/LoveLifeCoreTests/DeletionTests.swift` | Swift Testing 测试，含 10 个精确命名的 `@Test` 函数，仅本文件内私有 helper |
 | `Scripts/check.d/85-task-delete.sh` | CLI 跨进程隔离子进程测试（编号 **85**，避开并行工单 #18 预计占用的 **80**；`check.sh` 用 `for script in Scripts/check.d/*.sh` 自动拾取，无需改 `check.sh`） |
 
-### 7.2 允许修改（5 个源码 + 3 个既有文档 + 本任务 2 份文档）
+### 7.2 允许修改（4 个源码 + 3 个既有文档 + 本任务 2 份文档）
 
 | 路径 | 允许的修改范围 |
 | --- | --- |
-| `Sources/LoveLifeCLI/CLI+Tasks.swift` | `commands` 集合加 `"delete"`；`switch` 加 `case "delete"`（复用 `singleID` 与 `options.write`） |
+| `Sources/LoveLifeCLI/CLI+Tasks.swift` | `commands`（`Set<String>`）集合中追加 `"delete"`；`switch` 加 `case "delete"`（复用 `singleID` 与 `options.write`） |
 | `Sources/LoveLifeCLI/LoveLifeCLI.swift` | **仅** `usage` 字符串内新增 `delete <id>` 帮助行（及必要的极简提示）；不改 `version = "0.1.0"`、不改 `main` 路由/错误映射 |
-| `Sources/LoveLifeDesktop/PlannerStore.swift` | 新增 `deleteTask(id: Int64) async -> Bool` 方法；不改既有方法签名 |
-| `Sources/LoveLifeDesktop/TaskDetailView.swift` | 新增 `@State showingDeleteConfirmation`、平级 `deleteSection` 与 `.confirmationDialog` |
-| `Sources/LoveLifeDesktop/TaskRowView.swift` | `.contextMenu` 加删除项、新增内部 `@State` 与 `.confirmationDialog`；**不改 `TaskRowView` 初始化参数签名** |
+| `Sources/LoveLifeDesktop/PlannerStore.swift` | 新增 `deleteTask(id: Int64) async -> Bool` 方法（自管 `isBusy` 不嵌套 `runMutation`，成功后按需 `await selectTask(nil)` 再 `await refresh()`）；不改既有方法签名 |
+| `Sources/LoveLifeDesktop/TaskDetailView.swift` | 新增 `@State showingDeleteConfirmation`、平级 `deleteSection`（在 `historySection` 后）与带确认按钮 `guard` 的 `.confirmationDialog` |
 | `README.md` | 补充 `delete` 命令示例与「删除 vs 取消」简短说明（见计划 Task 6 指定段落，保持最小 diff） |
 | `docs/architecture.md` | 保持 `## CLI` 锚点不变；公开接口表加「删除」行、CLI 命令表加「删除」行、`not_found` 行补充触发说明、持久化段补物理删除不改 schema 说明 |
 | `docs/roadmap.md` | 更新顶部 Swift 测试计数为实测值、补 #20 删除能力落点/验收行（保持最小 diff） |
@@ -396,7 +397,7 @@ func deleteTask(id: Int64) async -> Bool {
 
 - `Package.swift`：零改动，不增依赖/target。
 - `Sources/LoveLifeCore/Migrations.swift`（无 schema v3）、`Models.swift`（不改 `TaskRecord`/`BatchOperation`）、`PlannerError.swift`（保持 18 个 case）、`BatchOperations.swift`、`Store+Tasks.swift`（只复用其 `internal` 方法，不改其 SQL）、`PlannerService+Scheduling.swift`（不改 `history`/`linkedActions`/`subtasks`/`setGoalIn`）、`SQLiteStore.swift`。
-- 其他桌面视图：`PlannerView.swift`、`PeriodPlanView.swift`、`ListTasksView.swift`、`DayPlanView.swift`、`InboxView.swift`、`SidebarView.swift` 等（`TaskRowView` 签名不变故均无需改）。
+- 其他桌面视图（全部明确**禁止改动**）：`Sources/LoveLifeDesktop/TaskRowView.swift`（本设计不保留任务行菜单删除入口，`TaskRowView.swift` 明确列入禁止改动）、`PlannerView.swift`、`PeriodPlanView.swift`、`ListTasksView.swift`、`DayPlanView.swift`、`InboxView.swift`、`SidebarView.swift` 等。
 - `Scripts/check.sh`、所有既有 `Scripts/check.d/*.sh`（含 `70-release-consistency.sh`）、所有既有 `Tests/` 文件与各级 `AGENTS.md`（已读三份子目录 AGENTS.md，内容均为职责原则、不含方法清单，本次无需改）。
 - 任何 `build` 产物、`.sqlite`、备份文件、真实截图文件不入 Git（截图只存仓库外临时目录供附 PR）。
 
@@ -405,6 +406,7 @@ func deleteTask(id: Int64) async -> Bool {
 - 已核实 #18 Worktree（`ll-18-icon-launcher`）处于独立分支。按协调者通报，#18 处于草图挑选阶段尚未写代码，预计只改 `Scripts/build-app.sh`、新增安装/图标脚本与文档，与本删除功能源码文件不重叠；本任务也**不改 `Scripts/build-app.sh`**。
 - 两者可能同时触碰的**只有 3 个文档**：`README.md`、`docs/architecture.md`、`docs/roadmap.md`。
 - 协调规则：合并先后由 Siri 协调，**本删除任务（#20）优先合并**；#18 后行时由 Siri 基于新 `main` 同步解决文档冲突。本任务 Worker 不自行 rebase/合并 main、不强推、不操作 #18 分支或 Worktree。实现本任务时这 3 个文档只做小段落增量编辑，不做大面积重排，降低冲突面。
+- 给后续合并的协调提示：① #20 先合入主线后 Swift 测试总数约为 **62**（基线 52 + 新增 10，以实测输出为准）；后续 #18 后行合并前必须同步新主线（`main`）并**重跑全量 `Scripts/check.sh`**，同时检查 #18 自己的文档若写死了旧测试总数（如 `52 项 Swift 测试`）需一并更新，避免文档回退。② #20 新增的 `Scripts/check.d/85-task-delete.sh` 是纯 CLI 子进程脚本，**不启动 GUI、不抢窗口焦点**，与 #18 的安装/图标/打包脚本在运行期互不干扰。
 
 ## 8. 测试与验收设计摘要
 
@@ -418,13 +420,13 @@ func deleteTask(id: Int64) async -> Bool {
 
 | # | 测试函数名 | 核心断言要点 |
 | --- | --- | --- |
-| 1 | `deleteRemovesTaskFromAllQueriesAndPersistsAcrossInstances` | 删除普通任务返回相等快照；`task(id:)` 抛 `.notFound`；`list()`/`inboxTasks()`/`dayPlan`/`overdueTasks(asOf:)`/`queryRange` 均查不到；`status().taskCount` 归零且 `schemaVersion == 2`；同 env 新建 `PlannerService` 重读仍查不到；随后新建任务 ID 不复用（`> 已删ID`）且清理后计数再复原 |
+| 1 | `deleteRemovesTaskFromAllQueriesAndPersistsAcrossInstances` | 删除普通任务返回相等快照；`task(id:)` 抛 `.notFound`；`list()`/`inboxTasks()`/`dayPlan`/`overdueTasks(asOf:)`/`queryRange` 均查不到；`status().taskCount` 归零且 `schemaVersion == 2`；同 env 新建 `PlannerService` 重读仍查不到；随后新建任务 ID 不复用（`> 已删ID`）且清理后计数再复原；末尾用绝对临时目录字符串调 `makeBackup(toDirectory:)` 冒烟验证删除后的库可正常备份且 `schemaVersion == 2` |
 | 2 | `deleteRemovesHistoryAndEventsAndClearsMoveTraces` | 创建（带首日排期）→改期两次→完成/重开/取消产生多条历史；删前旧日 `dayPlan.movedAway` 含该 `taskID` 且 `history` 非空；删除成功（验证 `task_events` RESTRICT 已处理）；删后 `history` 抛 `.notFound`；raw `task_events` 该 `task_id` 计数 0、`foreign_key_check` 计数 0；旧日 `movedAway` 不再含该 `taskID` |
 | 3 | `deleteGoalDetachesLinkedActionsWithRevisionAndEvent` | 周目标 G 关联行动 A1/A2（及未关联对照 B）；删 G 后 A1/A2 仍存在、`weekGoalID == nil`、`status` 不变、`revision` 各 +1、各自最后一条事件为 `goal_changed`（`oldValue == String(G.id)`、`newValue == nil`、`occurredAt` 等于推进后的 `now`）；B 完全不变；新建服务实例读 A1 仍 `weekGoalID == nil`；`linkedActions(goalID: G.id)` 抛 `.notFound` |
-| 4 | `deleteParentDetachesSubtasksWithoutDeletingThemAndDeletingChildKeepsParent` | 删父 P：P 查不到，C1/C2 存活、`parentTaskID == nil`、状态不变、`revision` +1、末事件 `parent_changed`（`oldValue == String(P.id)`、`newValue == nil`），`subtasks(parentID: P.id)` 抛 `.notFound`；另建 P2/C3 删子 C3：C3 消失、P2 的 `revision` 与字段完全不变、`subtasks(P2)` 为空 |
+| 4 | `deleteParentDetachesSubtasksWithoutDeletingThemAndDeletingChildKeepsParent` | 删父 P：P 查不到，C1/C2 存活、`parentTaskID == nil`、状态不变、`revision` +1、末事件 `parent_changed`（`oldValue == String(P.id)`、`newValue == nil`），`subtasks(parentID: P.id)` 抛 `.notFound`；另建 P2/C3 删子 C3：`let deletedC3 = try await service.deleteTask(id: c3.id)` 并 `#expect(deletedC3.parentTaskID == p2.id)`（钉住返回快照保留删除前关系字段），C3 查不到、P2 的 `revision` 与字段完全不变、`subtasks(P2)` 为空 |
 | 5 | `deleteTargetClearsBothGoalAndParentOnSameAction` | 同一子任务 X 同时 `parentTaskID == G.id` 且 `weekGoalID == G.id`：删 G 后 X 两字段均为 `nil`、`revision` 恰 +2、末尾两事件按序为 `goal_changed` 与 `parent_changed`（`oldValue` 均 `String(G.id)`、`newValue` 均 `nil`） |
 | 6 | `deleteTaskKeepsCollectionAndOtherListTasks` | 文件夹 F 下建清单 L1/L2，L1 放 T1/T2、L2 放 T3；删 T1 后 `listCollections(includeArchived: true)` 与删前完全相等（F/L1/L2 均在），`listTasks(L1)` 恰为 `[T2]`、`listTasks(L2)` 为 `[T3]` |
-| 7 | `deleteTaskDoesNotChangePeriodRecordsOrPeriodNumbers` | 预先写日/周/月复盘及周/月数字（含 `0`、负小数 `-2.5`）；删同周期排期任务后 `periodRecord` 与 `periodNumbers` 逐个等于删前，raw `period_records`/`period_numbers` 行数不变 |
+| 7 | `deleteTaskDoesNotChangePeriodRecordsOrPeriodNumbers` | 预先写日/周/月复盘及周/月数字（含 `0`、负小数 `-2.5`；键严格区分：`.day` 用 `"2027-02-01"`、`.week` 用周一 `"2027-02-01"`、`.month` 用 `"2027-02"`，绝不拿日/周键调 `.month`）；删同周期排期任务后 `periodRecord` 与 `periodNumbers` 按上述各自正确键查询逐个等于删前，raw `period_records`/`period_numbers` 行数不变 |
 | 8 | `deleteMissingOrRepeatedIDThrowsNotFoundWithoutSideEffects` | 删不存在大 ID 与 `id: 0` 抛 `.notFound`；正常删一次后再删同一 ID 第二次抛 `.notFound`；全程 `status.taskCount` 与 raw `task_events` 总行数不因失败调用改变 |
 | 9 | `deleteFailureRollsBackUnlinkAndKeepsTaskAndEvents` | G 带关联行动与事件；raw store 建 `BEFORE DELETE ON tasks WHEN OLD.id = G` 触发器 `SELECT RAISE(ABORT, ...)` 后关闭连接；`deleteTask(G)` 抛 `.storageUnavailable`；断言 G、关联行动 `weekGoalID`、双方 `revision`、双方 `task_events` 计数与删前完全一致（解除关联未残留一半）；raw `DROP TRIGGER` 后重删成功 |
 | 10 | `testCleanupScenarioRestoresInitialTaskCount` | 先建 2 条「基准日常任务」记录初始 `status.taskCount`；再建 N=20 个 `"LL验收测试-"` 前缀任务（含周目标、关联行动、子任务、改期、完成），先删目标再循环删其余全部测试 ID；断言 `status.taskCount` 恢复初始值、标题前缀零残留、raw `task_events` 无这些 ID 孤儿行、`foreign_key_check` 计数 0 |
@@ -433,16 +435,16 @@ func deleteTask(id: Int64) async -> Bool {
 
 遵循现有 `check.d` 脚本规范：`#!/bin/sh`、`set -eu`、接收 `$1` 为 CLI 路径并转绝对路径、`scratch="$(mktemp -d)"` + `trap 'rm -rf "$scratch"' EXIT`、独立 `export LOVELIFE_DATA_DIR="$scratch/data"`；`expect_err` 检查精确退出码、`[ ! -s "$scratch/out" ]`（stdout 为空）、`plutil -extract error raw` 匹配错误码且 stderr 恰一行；**不使用任何 `|| true` 放水**，POSIX 语法（`$((i + 1))`、无数组）。
 
-覆盖点：`--help` 含 `delete <id>`；`--json delete` 成功 JSON 快照键值（`id/title/notes/status/scheduledStart` 等）；非 JSON 文本恰为 `已删除 #<id>  <title>` 单行；删后 `task`/`history`/`actions`（删目标后）均 `not_found` exit 2，`list`/`day`/`range`/`overdue`/`movedAway` 均不含已删 ID；删周目标后跨进程 `task` 查行动 `weekGoalID` 键省略且 `revision == 2`、子任务 `parentTaskID` 键省略且 `revision == 2`；`not_found`（999999、0、重复删）与 `usage`（漏参、`abc`、`1.5`、溢出、负数 `-1`、多位置参数、`--unknown-flag`、`--title`、`--date`、`--clear`）负例；连续删两个指定 ID 不影响未删任务；`overdue` 任务删除前后对比；循环建 15 个测试任务再循环删除后 `status.taskCount` 回到初始值且标题零残留；SQLite `integrity_check == ok`、`pragma_foreign_key_check` 计数 0。
+覆盖点：`--help` 含 `delete <id>`；`--json delete` 成功 JSON 快照键值（`id/title/notes/status/scheduledStart` 等）；非 JSON 文本恰为 `已删除 #<id> <title>`（单空格）单行；`delete -- <id>` 的 `--` 字面分隔符正例；删后 `task`/`history`/`actions`（删目标后）均 `not_found` exit 2，`list`/`day`/`range`/`overdue`/`movedAway` 均不含已删 ID；删周目标后跨进程 `task` 查行动 `weekGoalID` 键省略且 `revision == 2`、子任务 `parentTaskID` 键省略且 `revision == 2`；`not_found`（999999、0、重复删）与 `usage`（漏参、`abc`、`1.5`、溢出、负数 `-1`、多位置参数、`--unknown-flag`、`--title`、`--notes`、`--date`、`--clear`、`--clear-notes`）负例；连续删两个指定 ID 不影响未删任务；`overdue` 任务删除前后对比；循环建 15 个测试任务再循环删除后 `status.taskCount` 回到初始值且标题零残留；SQLite `integrity_check == ok`、`pragma_foreign_key_check` 计数 0。
 
 ### 8.3 桌面人工验收与截图（解锁 GUI 会话）
 
-桌面 UI 暂无独立测试 target，按根 `AGENTS.md` 用编译门禁（`swift build --product LoveLifeDesktop`、`Scripts/build-app.sh`）加隔离数据库真实交互核对清单验证，不伪造单元测试证据或假截图。步骤与截图命名在计划中精确列出（确认弹窗取消不删、确认永久删除后列表/详情/收集箱与 CLI 一致、右键删除非选中项、归档清单只读禁用、重启一致）。截图仅含虚构数据，保存在 `mktemp -d` 产生的仓库外 `$SHOT_DIR`，**不提交进 Git**，附到 Draft PR 的「界面实际效果」一节并写清临时保存路径与查看方式。
+桌面 UI 暂无独立测试 target，按根 `AGENTS.md` 用编译门禁（`swift build --product LoveLifeDesktop`、`Scripts/build-app.sh`）加隔离数据库真实交互核对清单验证，不伪造单元测试证据或假截图。步骤与截图命名在计划中精确列出（确认弹窗取消不删、确认永久删除后列表/详情/收集箱与 CLI 一致、已归档清单视图下详情删除按钮禁用、重启一致）。截图仅含虚构数据，保存在 `mktemp -d` 产生的仓库外 `$SHOT_DIR`，采用非交互截图方式 `screencapture -l <windowID>` 或 `screencapture -R<x,y,w,h>`（若用 `-W` 需人工点选窗口，避免自动化执行挂起），**不提交进 Git**，附到 Draft PR 的「界面实际效果」一节并写清临时保存路径与查看方式。
 
 ## 9. 风险与限制
 
 - **不可撤销性**：物理删除无应用内 undo；如误删只能手工用删除前创建的本地备份执行既有「从备份恢复」（会覆盖回备份时点）。桌面弹窗首句即明示不可恢复并提示「取消任务」可替代。
-- **无 `expectedRevision` 参数**：`deleteTask(id:)` 按调用时最新存在的行删除。若桌面弹窗打开后另一进程修改了同一任务标题，弹窗仍显示打开时的旧标题，确认后删的是同一 `id` 的最新行。单人桌面场景概率极低，故不为本任务引入乐观锁参数；外部 Agent 按 R14 先 `task` 再确认删可把窗口缩到最小。
+- **无 `expectedRevision` 参数**：`deleteTask(id:)` 按调用时最新存在的行删除（与现有 `complete`/`cancel`/`setGoalIn` 等单条写方法一致不加乐观锁参数）。若桌面弹窗打开后另一进程修改了同一任务标题，弹窗仍显示打开时的旧标题，确认后删的是同一 `id` 的最新行。单人桌面场景概率极低，故不为本任务引入乐观锁参数；外部 Agent 参照 R14『提议→确认』精神先 `task` 再确认删可把窗口缩到最小。
 - **历史 `oldValue` 中的已删 ID 文本**：存活任务的 `goal_changed`/`parent_changed` 历史里保留 `"12"` 这类纯文本 ID，后续若 `AUTOINCREMENT` 保证不复用 ID，该字符串不会指向新任务；UI 仅显示 `#12`，不触发按 ID 查询。
 - **测试清理对并发写入的边界**：测试清理脚本只删除自己收集到的 ID 列表（先读后删或先记录 add 返回 ID），不要按标题模糊删全库，避免误删并发产生的真实同名任务。
 - **GUI 截图环境依赖**：若实现交付时会话仍锁屏或无屏幕录制权限，须在 Draft PR「验收与测试」如实写明桌面人工点击与截图未执行，不得伪造，等待负责人/协调者在解锁会话补验（沿用现有 roadmap 中 T5/T7 GUI 待补验的如实口径）。
