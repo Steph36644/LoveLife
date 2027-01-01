@@ -129,7 +129,7 @@ private struct PeriodTaskRow: View {
                 } else {
                     ForEach(actions) { action in
                         Button {
-                            Task { await store.selectTask(action.id) }
+                            Task { await store.openRelatedTaskDetail(id: action.id) }
                         } label: {
                             HStack {
                                 Image(systemName: action.status == .completed ? "checkmark.circle.fill" : "circle")
@@ -142,6 +142,14 @@ private struct PeriodTaskRow: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("查看详情") { Task { await store.openRelatedTaskDetail(id: action.id) } }
+                            Divider()
+                            Button("删除任务…", role: .destructive) {
+                                store.requestDeleteConfirmation(ids: [action.id])
+                            }
+                            .disabled(store.isBusy)
+                        }
                     }
                 }
             }

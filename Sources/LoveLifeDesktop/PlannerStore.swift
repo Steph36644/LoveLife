@@ -93,6 +93,11 @@ enum DesktopDate {
     }
 }
 
+struct PendingDeleteItem: Equatable, Sendable {
+    let id: Int64
+    let title: String
+}
+
 @MainActor
 @Observable
 final class PlannerStore {
@@ -122,6 +127,10 @@ final class PlannerStore {
     var reviewDraftPeriodKey: String?
     var goalTitleCache: [Int64: String] = [:]
     var includeArchivedCollections = false
+    var taskSelection = TaskSelectionState()
+    var isLoadingDetail = false
+    var isDeleteConfirmationPresented = false
+    var pendingDeleteItems: [PendingDeleteItem] = []
 
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var detailGeneration = 0
@@ -161,12 +170,14 @@ final class PlannerStore {
         reviewDraftPeriod != nil && reviewDraftPeriodKey != nil && reviewDraft != reviewBaselineText
     }
 
-    func refresh() async {
+    @discardableResult
+    func refresh() async -> Bool {
         refreshGeneration += 1
         let generation = refreshGeneration
         let refreshingSelection = selection
         let detailID = selectedTaskID
         let expectedDetailGeneration = detailGeneration
+        let errorAtStart = errorMessage
         if loadedSelection != refreshingSelection { isLoadingSelection = true }
         do {
             let today = await service.todayString()
@@ -199,7 +210,7 @@ final class PlannerStore {
             }
 
             let loadedDetail = try await detail
-            guard generation == refreshGeneration else { return }
+            guard generation == refreshGeneration else { return false }
             todayKey = today
             self.inbox = inbox
             self.allCollections = allCollections
@@ -217,61 +228,323 @@ final class PlannerStore {
                 if loadedDetail.wasNotFound {
                     selectedTaskID = nil
                     isInspectorPresented = false
+                    isLoadingDetail = false
                 }
             }
             goalTitleCache = [:]
             isLoaded = true
             loadedSelection = refreshingSelection
             isLoadingSelection = false
-            errorMessage = nil
+            if errorMessage == errorAtStart { errorMessage = nil }
             isShowingStaleData = false
+
+            let validIDs: Set<Int64>
+            switch refreshingSelection {
+            case .inbox: validIDs = Set(inbox.map(\.id))
+            case .day: validIDs = Set((day?.items ?? []).map(\.id))
+            case .week, .month: validIDs = Set((period?.items ?? []).map(\.id))
+            case .list: validIDs = Set(list.map(\.id))
+            }
+            let selectionCountBeforePrune = taskSelection.selectedIDs.count
+            taskSelection.prune(keeping: validIDs)
+            await reconcileListSelectionDetail(previousCount: selectionCountBeforePrune, reason: .prunedByRefresh)
+            return true
         } catch {
-            guard generation == refreshGeneration else { return }
+            guard generation == refreshGeneration else { return false }
             isLoadingSelection = false
             errorMessage = error.localizedDescription
             isShowingStaleData = hasVisibleCache
+            return false
         }
     }
 
-    func select(_ item: SidebarItem) async {
-        guard item != selection else { return }
-        navigationGeneration += 1
-        let generation = navigationGeneration
-        guard await saveDirtyReviewIfNeeded(), generation == navigationGeneration else { return }
-        selection = item
-        isLoadingSelection = true
-        await refresh()
+    // 私有收敛原因枚举（放在 PlannerStore 类内）：
+    private enum ListSelectionConvergence {
+        case userGesture
+        case prunedByRefresh
+        case afterBatchDelete
     }
 
+    // 计算属性（全部带完整计算闭包体）
+    var currentOrderedIDs: [Int64] {
+        switch selection {
+        case .inbox:
+            return inbox.map(\.id)
+        case .day(let key):
+            guard let plan = dayPlan, plan.date == key else { return [] }
+            return plan.items.map(\.id)
+        case .week(let key):
+            guard let plan = periodPlan, plan.periodType == .week, plan.periodKey == key else { return [] }
+            return plan.items.map(\.id)
+        case .month(let key):
+            guard let plan = periodPlan, plan.periodType == .month, plan.periodKey == key else { return [] }
+            return plan.items.map(\.id)
+        case .list(let id):
+            guard listItemsID == id else { return [] }
+            return listItems.map(\.id)
+        }
+    }
+
+    var isCurrentSelectionReadOnly: Bool {
+        if case .list(let id) = selection { return collection(id: id)?.archived ?? false }
+        return false
+    }
+
+    var batchDeleteTargetIDs: [Int64] {
+        let selected = taskSelection.selectedIDs
+        guard !selected.isEmpty else { return [] }
+        let ordered = currentOrderedIDs.filter { selected.contains($0) }
+        let remainder = selected.subtracting(Set(ordered)).sorted()
+        return ordered + remainder
+    }
+
+    var selectedTaskIDs: Set<Int64> { taskSelection.selectedIDs }
+
+    private func clearDetailFields() {
+        detailGeneration += 1
+        isLoadingDetail = false
+        selectedTaskID = nil
+        selectedTaskDetail = nil
+    }
+
+    private func taskTitleFallback(for id: Int64) -> String {
+        "任务 #\(id)"
+    }
+
+    func displayTitle(for id: Int64) -> String {
+        if let detail = selectedTaskDetail, detail.task.id == id { return detail.task.title }
+        if let hit = inbox.first(where: { $0.id == id }) { return hit.title }
+        if let hit = listItems.first(where: { $0.id == id }) { return hit.title }
+        if let hit = dayPlan?.items.first(where: { $0.id == id }) { return hit.title }
+        if let hit = periodPlan?.items.first(where: { $0.id == id }) { return hit.title }
+        return taskTitleFallback(for: id)
+    }
+
+    // 列表行选中操作：先改 taskSelection，再统一走唯一收敛入口
+    func handleRowClick(id: Int64, orderedIDs: [Int64], shift: Bool, command: Bool) async {
+        let previousCount = taskSelection.selectedIDs.count
+        if shift {
+            taskSelection.selectRange(to: id, orderedIDs: orderedIDs)
+        } else if command {
+            taskSelection.toggle(id: id, orderedIDs: orderedIDs)
+        } else {
+            taskSelection.selectSingle(id: id, orderedIDs: orderedIDs)
+        }
+        await reconcileListSelectionDetail(previousCount: previousCount, reason: .userGesture)
+    }
+
+    func handleRowRightClick(id: Int64, orderedIDs: [Int64]) {
+        guard !taskSelection.selectedIDs.contains(id) else { return }
+        taskSelection.selectSingle(id: id, orderedIDs: orderedIDs)
+        detailGeneration += 1
+        let generation = detailGeneration
+        isLoadingDetail = true
+        selectedTaskID = id
+        selectedTaskDetail = nil
+        Task { await self.performDetailLoad(id: id, generation: generation) }
+    }
+
+    func contextDeleteTargetIDs(clickedRowID: Int64, orderedIDs: [Int64]) -> [Int64] {
+        if taskSelection.selectedIDs.contains(clickedRowID) {
+            let targets = batchDeleteTargetIDs
+            return targets.isEmpty ? [clickedRowID] : targets
+        }
+        return [clickedRowID]
+    }
+
+    func selectAllVisibleTasks(orderedIDs: [Int64]) async {
+        let previousCount = taskSelection.selectedIDs.count
+        taskSelection.selectAll(orderedIDs: orderedIDs)
+        await reconcileListSelectionDetail(previousCount: previousCount, reason: .userGesture)
+    }
+
+    func clearTaskSelection() async {
+        taskSelection.reset()
+        await selectTask(nil)
+    }
+
+    // 唯一列表选中 → 详情收敛入口（删除分散手工收敛）
+    private func reconcileListSelectionDetail(
+        previousCount: Int,
+        reason: ListSelectionConvergence
+    ) async {
+        let selected = taskSelection.selectedIDs
+        switch reason {
+        case .userGesture:
+            if selected.count > 1 {
+                clearDetailFields()
+                isInspectorPresented = true
+            } else if selected.count == 1 {
+                if let soleID = selected.first { await selectTask(soleID) }
+            } else {
+                clearDetailFields()
+                isInspectorPresented = false
+            }
+        case .prunedByRefresh:
+            if selected.count > 1 {
+                clearDetailFields()
+            } else if selected.count == 1, previousCount > 1 {
+                if let soleID = selected.first { await selectTask(soleID) }
+            }
+        case .afterBatchDelete:
+            if selected.count > 1 {
+                clearDetailFields()
+                isInspectorPresented = true
+            } else if selected.count == 1 {
+                if let soleID = selected.first { await selectTask(soleID) }
+            } else {
+                clearDetailFields()
+                isInspectorPresented = false
+            }
+        }
+    }
+
+    // 详情内关联跳转入口：清空列表行选中集合但保留右侧关联任务详情
+    func openRelatedTaskDetail(id: Int64) async {
+        taskSelection.reset()
+        await selectTask(id)
+    }
+
+    // 纯详情加载器：不修改 taskSelection（列表选中由调用方或 refresh 修剪负责）
     func selectTask(_ id: Int64?) async {
         guard let id else {
-            detailGeneration += 1
-            selectedTaskID = nil
-            selectedTaskDetail = nil
+            clearDetailFields()
             isInspectorPresented = false
             return
         }
-        if id == selectedTaskID {
+        if id == selectedTaskID, selectedTaskDetail?.task.id == id, !isLoadingDetail {
             isInspectorPresented = true
             return
         }
-        guard await saveDirtyReviewIfNeeded() else { return }
         detailGeneration += 1
         let generation = detailGeneration
+        isLoadingDetail = true
         isInspectorPresented = true
+        selectedTaskID = id
+        selectedTaskDetail = nil
+        await performDetailLoad(id: id, generation: generation)
+    }
+
+    private func performDetailLoad(id: Int64, generation: Int) async {
+        guard await saveDirtyReviewIfNeeded() else {
+            if generation == detailGeneration { isLoadingDetail = false }
+            return
+        }
+        guard generation == detailGeneration else { return }
         do {
             let detail = try await makeDetail(id: id)
             guard generation == detailGeneration else { return }
             selectedTaskID = id
             selectedTaskDetail = detail
+            isLoadingDetail = false
         } catch PlannerError.notFound {
             guard generation == detailGeneration else { return }
-            selectedTaskID = nil
-            selectedTaskDetail = nil
+            clearDetailFields()
             isInspectorPresented = false
         } catch {
             guard generation == detailGeneration else { return }
+            isLoadingDetail = false
             setError(error.localizedDescription)
+        }
+    }
+
+    // 侧栏切换：弹窗在第一个 await 前取消；复盘保存失败留原视图；成功后行选中与旧详情一并清空、Inspector 关闭
+    func select(_ item: SidebarItem) async {
+        if isDeleteConfirmationPresented { cancelPendingDelete() }
+        guard item != selection else { return }
+        navigationGeneration += 1
+        let generation = navigationGeneration
+        guard await saveDirtyReviewIfNeeded(), generation == navigationGeneration else { return }
+        taskSelection.reset()
+        detailGeneration += 1
+        isLoadingDetail = false
+        selectedTaskID = nil
+        selectedTaskDetail = nil
+        isInspectorPresented = false
+        selection = item
+        isLoadingSelection = true
+        await refresh()
+    }
+
+    // 备份恢复专用清理：在 restoreBackup 成功后、refresh() 前调用
+    func resetAfterBackupRestore() {
+        detailGeneration += 1
+        cancelPendingDelete()
+        taskSelection.reset()
+        isLoadingDetail = false
+        selectedTaskID = nil
+        selectedTaskDetail = nil
+        isInspectorPresented = false
+    }
+
+    func requestDeleteConfirmation(ids: [Int64]) {
+        var seen = Set<Int64>()
+        let unique = ids.filter { seen.insert($0).inserted }
+        guard !unique.isEmpty else { return }
+        pendingDeleteItems = unique.map { PendingDeleteItem(id: $0, title: displayTitle(for: $0)) }
+        clearError()
+        isDeleteConfirmationPresented = true
+    }
+
+    func cancelPendingDelete() {
+        isDeleteConfirmationPresented = false
+        pendingDeleteItems = []
+    }
+
+    @discardableResult
+    func confirmPendingDelete(items: [PendingDeleteItem]) async -> Bool {
+        let ids = items.map(\.id)
+        guard !items.isEmpty else {
+            setError("没有可删除的目标任务，本次删除未执行。")
+            return false
+        }
+        guard !isBusy else {
+            setError("当前有操作正在进行，本次删除未执行，请稍后重试。")
+            return false
+        }
+        guard !isCurrentSelectionReadOnly else {
+            setError("当前视图已成为已归档清单只读视图，本次删除未执行，未删除任何任务。")
+            return false
+        }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            _ = try await service.makeDeleteSafetyBackup()
+        } catch {
+            setError("删除前自动备份失败，已中止本次删除（未删除任何任务）。请检查磁盘剩余空间，以及当前数据目录下 Backups/AutoDelete 目录的权限、是否被同名普通文件占用；处理后请重新发起删除。\n技术原因：\(error.localizedDescription)")
+            return false
+        }
+        do {
+            let deleted = try await service.deleteTasks(ids: ids)
+            for item in deleted { goalTitleCache[item.id] = nil }
+            let deletedIDs = Set(deleted.map(\.id))
+            let countBeforeRefresh = taskSelection.selectedIDs.count
+            let refreshed = await refresh()
+            if !refreshed {
+                taskSelection.prune(keeping: taskSelection.selectedIDs.subtracting(deletedIDs))
+            }
+            await reconcileListSelectionDetail(previousCount: countBeforeRefresh, reason: .afterBatchDelete)
+            if !refreshed {
+                errorMessage = "删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。"
+                isShowingStaleData = hasVisibleCache
+            }
+            return true
+        } catch {
+            let refreshed = await refresh()
+            let detailText = error.localizedDescription
+            let message: String
+            if refreshed {
+                if let plannerError = error as? PlannerError, case .notFound = plannerError {
+                    message = "部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：\(detailText)"
+                } else {
+                    message = "永久删除失败，本次删除未执行完成：\(detailText)"
+                }
+                setError(message)
+            } else {
+                message = "删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。\(error.localizedDescription)"
+                errorMessage = message
+            }
+            return false
         }
     }
 
@@ -304,25 +577,6 @@ final class PlannerStore {
         defer { isBusy = false }
         do {
             try await op(service)
-            await refresh()
-            return true
-        } catch {
-            setError(error.localizedDescription)
-            return false
-        }
-    }
-
-    @discardableResult
-    func deleteTask(id: Int64) async -> Bool {
-        guard !isBusy else { return false }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            _ = try await service.deleteTask(id: id)
-            goalTitleCache[id] = nil
-            if selectedTaskID == id {
-                await selectTask(nil)
-            }
             await refresh()
             return true
         } catch {
