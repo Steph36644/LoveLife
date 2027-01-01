@@ -25,8 +25,8 @@
 ### 增量交付：桌面一键安装与应用图标（Issue #18）
 
 - **非美术部分已实现并自动验收**：`Scripts/build-app.sh` 集成 10 尺寸 `AppIcon.icns` 打包、`CFBundleIconFile` 与严格签名验证；新增 `Scripts/install-app.sh`（默认 `/Applications/LoveLife.app` + 桌面经典 Finder 替身 `~/Desktop/爱生活`，支持 `--dest-dir`/`--desktop-dir` 覆盖，无 `sudo`、含冲突保护与回滚）；新增 `Scripts/check.d/80-desktop-icon-launcher.sh` 由 `Scripts/check.sh` 自动执行（资产/iconset/icns 契约、参数与 CR/LF/TAB 负例、幂等与冲突保护、悬空替身替换、隔离库 `open -n --env` 启动与跨进程一致性）。
-- **图标美术待主人 Figma 替换**：按主人在事项 #34 的决定，最终图标由主人 Figma 提供；当前 `Assets/Icon/AppIcon-1024.png` 为单色圆角**临时占位图**，同名覆盖 PNG 后重打包/重装即换图。
-- **实测结果**：`swift test` 52 项全绿、`Scripts/check.sh`（含新增 `80` 的 7 个测试函数）与 `Scripts/build-app.sh` 全通过；沙箱安装替身为标准 `com.apple.alias-file`、`resolve` 与物理路径一致、隔离库 `open -n --env` 拉起 App 建库 `user_version=2` 并正常显示虚构任务窗口（访达占位图标与替身实拍已核对；Dock 在宿主会话自动隐藏，图标展示以 `NSWorkspace` 实测解析图标展示图呈现并已注明非 Dock 截屏）。
+- **正式图标已接入**：`Assets/Icon/AppIcon-1024.png` 已替换为**主人在 Figma 绘制的正式图标**（960×960 原稿重采样至 1024×1024 的 RGBA PNG），并已验证打入 `.app` 的 `AppIcon.icns` 为正式图标。
+- **实测结果**：换入正式图标后 `swift test` 52 项全绿、`Scripts/check.sh`（含 `80` 的 7 个测试函数）与 `Scripts/build-app.sh` 全通过；沙箱安装替身为标准 `com.apple.alias-file`、`resolve` 与物理路径一致、隔离库 `open -n --env` 拉起 App 建库 `user_version=2` 并正常显示虚构任务窗口（访达正式图标与替身实拍已核对；`NSWorkspace` 应用图标展示图同步展示正式图标并注明非 Dock 实时截屏）。
 - **未冒充完成项**：真实 `/Applications` 与真实 `~/Desktop` 默认路径安装、真实默认日常库写入测试与 Finder 物理鼠标双击验收，需主人确认或亲自执行后补验；不改动上方 v0.1 表格中已有的 `GUI 待补验¹` 状态。
 
 ¹ 待补验范围包括桌面真实点击、快捷键与文本焦点、保护目录/文件选择面板、恢复二次确认、坏文件不破坏当前界面、断网桌面第 1 节情境及截图。最短人工复核路径见 `README.md` 的“桌面人工复核入口”。

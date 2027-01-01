@@ -428,7 +428,8 @@ test_readme_documents_install_and_isolation() {
     grep -q '/Applications/LoveLife.app' README.md || fail "README missing /Applications/LoveLife.app"
     grep -q 'LOVELIFE_DATA_DIR' README.md || fail "README missing LOVELIFE_DATA_DIR isolation docs"
     grep -q 'AppIcon' README.md || fail "README missing AppIcon icon info"
-    grep -q '占位' README.md || fail "README must note temporary placeholder icon"
+    grep -q 'Figma' README.md || fail "README must note owner Figma icon source"
+    if grep -q '临时占位' README.md; then fail "README must not describe current icon as placeholder"; fi
     grep -q '桌面人工复核入口' README.md || fail "README existing manual review section removed"
 }
 

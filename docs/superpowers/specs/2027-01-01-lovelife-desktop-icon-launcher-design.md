@@ -1,6 +1,6 @@
 # LoveLife 应用图标与桌面一键启动设计文档（LL #18）
 
-> 2027-01-01 起草 · 同日并入主人补充视觉准则（积极向上、绝对禁用爱心/心形、teal 青绿主色贴合界面、参考滴答清单式现代极简几何审美但绝不抄蓝色对勾）并按两轮独立只读审阅结论修订（C 配色/浅底表现如实化、去掉源码字面量与压缩文件哈希断言改为解码位图断言、人工验收隔离启动补 `-n` 防写默认库、C 资源叉类型与错误检查、回滚与 trap、碰撞区分替身与目标可解析性、运行期 stderr 前缀、日常库核对口径与验收第 3 条待主人拍板）。路径 B（工单 #18 先行补齐设计与实施计划）。安装、替身、回滚与测试安全契约经审阅定稿继续执行；2027-01-01 按主人在事项 #34 的最新决定调整图标美术来源：主人自行在 Figma 绘制最终图标，本实现只做非美术的图标打包管线与桌面安装，当前主源图用临时占位图，后续由 Figma 导出同名文件覆盖（详见 §10 调整记录）。
+> 2027-01-01 起草 · 同日并入主人补充视觉准则（积极向上、绝对禁用爱心/心形、teal 青绿主色贴合界面、参考滴答清单式现代极简几何审美但绝不抄蓝色对勾）并按两轮独立只读审阅结论修订（C 配色/浅底表现如实化、去掉源码字面量与压缩文件哈希断言改为解码位图断言、人工验收隔离启动补 `-n` 防写默认库、C 资源叉类型与错误检查、回滚与 trap、碰撞区分替身与目标可解析性、运行期 stderr 前缀、日常库核对口径与验收第 3 条待主人拍板）。路径 B（工单 #18 先行补齐设计与实施计划）。安装、替身、回滚与测试安全契约经审阅定稿继续执行；2027-01-01 按主人在事项 #34 的最新决定调整图标美术来源：主人自行在 Figma 绘制最终图标，本实现只做非美术的图标打包管线与桌面安装，主源图现已接入主人在 Figma 绘制的正式图标（960×960 原稿重采样至 1024×1024，详见 §10 调整与替换记录）。
 >
 > 关联工单：Issue #18（`LL #18｜桌面一键启动图标与应用图标设计`）。
 >
@@ -20,7 +20,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 ### 1.2 非目标与不变约束
 
 - 不做 App Store 上架、不购买或要求 Apple Developer 分发签名与公证（保持 ad-hoc 本机签名 `codesign --sign -`）、不做自动更新服务、不引入任何第三方依赖或第三方图标素材。
-- **图标最终美术设计与绘制不在本次实现范围**：主人在事项 #34 明确「我在 figma 画完发给你吧，你先别动了，设计就别管了，你把其他部分做完先」。因此本实现取消程序内概念绘制脚本，只消费 `Assets/Icon/AppIcon-1024.png` 单一资产输入槽；当前该文件为简单单色圆角占位图，仅用于打通打包与安装测试，最终图标由主人 Figma 素材替换。
+- **图标最终美术设计与绘制不在本次实现范围**：主人在事项 #34 明确「我在 figma 画完发给你吧，你先别动了，设计就别管了，你把其他部分做完先」。因此本实现取消程序内概念绘制脚本，只消费 `Assets/Icon/AppIcon-1024.png` 单一资产输入槽；**当前该文件已是主人在 Figma 绘制的正式图标**（960×960 原稿重采样至 1024×1024 的 RGBA PNG），早期管线调试用的单色圆角测试图已被替换、不再保留在交付中。
 - **默认 `Package.swift` 零改动**，不增 target、不增资源声明、不引第三方 Swift 包；图标源文件放在根目录 `Assets/` 下而非 `Sources/` 内，避免 SwiftPM 对未声明资源产生告警。
 - **Swift 源码零改动**（`Sources/` 下所有 `.swift` 不修改）：图标经 `Info.plist` + `Resources` 生效，默认数据库路径逻辑已有且已有测试保障；不新增业务规则或 CLI 命令。
 - **`Scripts/check.sh` 本体零改动**：自动测试通过新增 `Scripts/check.d/80-desktop-icon-launcher.sh` 由现有 `for script in Scripts/check.d/*.sh` 循环自动执行。
@@ -111,8 +111,8 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 ## 3. 图标资产输入槽规范（纯资产驱动，不做程序内美术绘制）
 
 - **资产输入槽（唯一）**：`Assets/Icon/AppIcon-1024.png`，1024×1024 像素、带 alpha 通道（`sips -g hasAlpha` 为 `yes`）的 PNG 普通文件，放入 Git 跟踪。打包与安装脚本只读取该文件，不感知图标内容或美术概念。
-- **当前临时占位图**：由实现阶段用简单几何命令生成一张**单色 teal 圆角方块（超椭圆或圆角矩形）占位图**，无图案、无字母、无心形、无渐变装饰，仅用于打通 `.icns` 打包、签名与替身显示管线。**它不代表主人选定的最终图标**；README、PR 正文与验收记录均如实注明为临时占位图。
-- **主人 Figma 替换方式**：主人在 Figma 完成最终美术后，导出同名同规格（1024×1024、带 alpha PNG）覆盖 `Assets/Icon/AppIcon-1024.png`，随后重新运行 `Scripts/build-app.sh`（或 `Scripts/install-app.sh`）即可重新生成 `.icns` 与已签名 `.app`，**构建脚本、安装脚本与 `Package.swift` 全部零改动**。替换后若需刷新 Finder/Dock 图标显示缓存按 §7 处理。
+- **当前正式图标**：`Assets/Icon/AppIcon-1024.png` 已为主人 Figma 正式图标（白底圆角方块 + 青绿几何造型，由主人 960×960 原稿高质量重采样至 1024×1024，四角透明、`hasAlpha=yes`），字节与重采样源文件完全一致（SHA-256 `a6f88cc9b3c216b95c4a98c8a86f4bf70f306bad7942b846d7b43b41ddbe52fd`）。早期打通管线用的单色圆角测试图已在交付前替换移除。
+- **后续换图方式**：若主人日后更新图标，导出同名同规格（1024×1024、带 alpha PNG）覆盖 `Assets/Icon/AppIcon-1024.png`，重新运行 `Scripts/build-app.sh` 或 `Scripts/install-app.sh` 即可，**构建脚本、安装脚本与 `Package.swift` 零改动**。缓存刷新见 §7。
 - **非美术边界**：实现阶段不创建 `Scripts/render-app-icon.swift`，不提供 `--concept` 参数，不再渲染或挑选概念方案；也不创建 `.iconset` 或 `.icns` 二进制入仓库（它们只在 `.build/` 临时生成）。
 
 ## 4. 图标生成与打包集成方案（零第三方依赖）
@@ -121,7 +121,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 
 | 路径 | 是否入库 | 职责与约束 |
 | --- | --- | --- |
-| `Assets/Icon/AppIcon-1024.png` | 入库 | 唯一图标资产输入槽：1024×1024 带 alpha 的普通 PNG。当前为单色 teal 圆角临时占位图（无图案、无字母、无心形），后续由主人 Figma 导出同名 PNG 直接覆盖。放在根目录 `Assets/` 而非 `Sources/` 下，避免 SwiftPM 未处理资源告警，`Package.swift` 零改动。 |
+| `Assets/Icon/AppIcon-1024.png` | 入库 | 唯一图标资产输入槽：1024×1024 带 alpha 的普通 PNG。为主人 Figma 绘制的正式图标（960×960 原稿重采样至 1024×1024 的带 alpha PNG），后续更新直接覆盖同名文件。放在根目录 `Assets/` 而非 `Sources/` 下，避免 SwiftPM 未处理资源告警，`Package.swift` 零改动。 |
 | `.build/icon-build/AppIcon.iconset/` | 否 | `build-app.sh` 每次构建用 `sips` 重新生成的 10 个标准 PNG。 |
 | `.build/icon-build/AppIcon.icns` | 否 | `iconutil -c icns` 输出的标准多尺寸图标中间文件。 |
 | `.build/LoveLife.app/Contents/Resources/AppIcon.icns` | 否（`.build/` 已忽略） | 最终进入 App bundle 的图标资源，**在 `codesign` 之前**拷入。 |
@@ -293,7 +293,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 | 4 | `test_install_to_override_dirs_idempotent` | 用**尚不存在的嵌套** `dest` 与 `desk`（如 `$scratch` 下带空格的 `dest parent/apps` 与 `desktop parent/new desk`，测试脚本不预建它们）验证自动创建；第 1 次安装后 `$desk` 自动建好、stdout 恰 2 行物理路径；安装后 `.app` 9 键 + 图标 + 无 `LSEnvironment` + 严格签名；桌面 `爱生活` 非符号链接、`make-finder-alias resolve` 解析物理路径精确等于安装目标（工具由本测试函数第 1 次调用 `install-app.sh` 生成，自给自足）；随后往 `$desk` 放入 `keep.txt` 与 `keep folder/note.txt` 再跑第 2 次验证幂等、用户文件字节不变、两目录均无 `.lovelife-*` 临时/备份残留（`AC18-03`、`AC18-04`、`AC18-05`） |
 | 5 | `test_install_collision_protection` | 只通过调用 `install-app.sh` 间接触发工具编译与安装，不依赖其他测试是否跑过；同名普通非替身文件、目录、符号链接及目标父目录为普通文件时均 exit `1`（非零且脚本统一为 1）、stdout 0 字节、stderr **首行**以 `install-app: ` 开头；原对象字节/类型不变、目标 `$dest/LoveLife.app` 未生成（冲突预检在 `build-app.sh` 前）；正例：本函数先在沙箱安装一次生成真替身，再把目标 App 移走来制造**悬空旧替身**，重跑安装期望 **exit 0 成功替换悬空替身**，新替身经 `resolve` 精确指向本次安装目标（`AC18-05`） |
 | 6 | `test_desktop_launcher_open_isolated_data_dir` | 函数内自行拼路径并自己调用一次 `install-app.sh` 装到本函数专属沙箱目录（不依赖测试 4 全局变量或安装状态），不假定执行顺序；以 `open -n --env LOVELIFE_DATA_DIR="$iso_data" <沙箱替身>` 启动独立实例，确认临时库从无到有、`user_version=2`、`tasks` 表存在、精确 `comm` 路径进程在运行；`$cli` 同隔离库新增并读回虚构任务；按「TERM 8s → KILL 5s → 确认退出」策略清理并确认无残留进程后检查库在 `$scratch` 内（`AC18-04`、`AC18-06`） |
-| 7 | `test_readme_documents_install_and_isolation` | README 含 `Scripts/install-app.sh`、`--dest-dir`、`--desktop-dir`、`/Applications/LoveLife.app`、`LOVELIFE_DATA_DIR` 隔离说明、`AppIcon` 图标说明及「占位」临时图状态说明；「桌面人工复核入口」原有小节保留（`AC18-06`） |
+| 7 | `test_readme_documents_install_and_isolation` | README 含 `Scripts/install-app.sh`、`--dest-dir`、`--desktop-dir`、`/Applications/LoveLife.app`、`LOVELIFE_DATA_DIR` 隔离说明、`AppIcon` 与 `Figma` 正式图标来源说明，且不把当前图标描述为「临时占位」；「桌面人工复核入口」原有小节保留（`AC18-06`） |
 
 ### 6.3 「双击用默认日常库」的安全验证方式（含待主人拍板项）
 
@@ -353,11 +353,11 @@ Issue #18 验收清单第 3 条原文要求「双击启动后使用默认日常�
 
 1. `Scripts/build-app.sh`（修改：清理旧包、`CFBundleIconFile`、`Resources/AppIcon.icns`、`sips`/`iconutil` 管线、签名在最后）
 2. `Scripts/install-app.sh`（新增：安装 + 内嵌 C 替身工具 + 参数/冲突/回滚契约，入库 `chmod +x`）
-3. `Assets/Icon/AppIcon-1024.png`（新增：当前为单色 teal 圆角临时占位主源图；后续由主人 Figma 导出同名 PNG 覆盖）
+3. `Assets/Icon/AppIcon-1024.png`（主人 Figma 正式图标 PNG：960×960 原稿重采样至 1024×1024；后续更新覆盖同名文件）
 4. `Scripts/check.d/80-desktop-icon-launcher.sh`（新增：自动验收子脚本，7 个精确测试函数；入库 `chmod +x`（`100755`），测试统一用 `sh` 调用，被 `Scripts/check.sh` 自动循环执行）
-5. `README.md`（修改：新增桌面安装/图标说明（含当前为临时占位图待 Figma 替换）、沙箱测试运行方式与测试抢焦点说明；保留 `LOVELIFE_DATA_DIR` 隔离调试步骤）
+5. `README.md`（修改：新增桌面安装/图标说明（含 Figma 正式图标来源与同名覆盖换图说明）、沙箱测试运行方式与测试抢焦点说明；保留 `LOVELIFE_DATA_DIR` 隔离调试步骤）
 6. `docs/architecture.md`（修改：补充图标资源/签名顺序与安装替身说明，保留 `## CLI` 二级标题，不改 Core/CLI 契约表）
-7. `docs/roadmap.md`（修改：如实注明桌面一键安装与图标打包交付及临时占位图状态；保持 v0.1 已有 GUI 待补验项原状）
+7. `docs/roadmap.md`（修改：如实注明桌面一键安装与图标打包交付及正式 Figma 图标已接入状态；保持 v0.1 已有 GUI 待补验项原状）
 8. `docs/superpowers/specs/2027-01-01-lovelife-desktop-icon-launcher-design.md`（修改：按本次纯资产输入调整与实现结果回写）
 9. `docs/superpowers/plans/2027-01-01-lovelife-desktop-icon-launcher-plan.md`（修改：按本次调整回写并勾选已验证步骤 `- [x]`）
 
@@ -365,7 +365,7 @@ Issue #18 验收清单第 3 条原文要求「双击启动后使用默认日常�
 
 ### 9.2 后续门禁与合并节奏
 
-- 非美术实现按 TDD 完成后提交本地普通 commit 并推送分支，创建 base `main` 的 Draft PR，标题为 `LL #18｜桌面一键启动图标与应用图标设计`，正文单独一行 `Closes #18`（并附 `## 文档偏差说明` 与临时占位图说明）。
+- 非美术实现按 TDD 完成后提交本地普通 commit 并推送分支，创建 base `main` 的 Draft PR，标题为 `LL #18｜桌面一键启动图标与应用图标设计`，正文单独一行 `Closes #18`（并附 `## 文档偏差说明` 与正式图标来源说明）。
 - Worker 不合并 PR、不开 auto-merge、不转 Ready、不关 Issue、不删分支、不清理 Worktree。合并时机由主人决定：主人可选择先合并打包与安装管线（后续 Figma 导出覆盖 PNG 即换图），或等 Figma 素材替换后一并合并。
 
 ## 10. 文档偏差与调整记录
@@ -373,7 +373,7 @@ Issue #18 验收清单第 3 条原文要求「双击启动后使用默认日常�
 - **2027-01-01 图标美术来源调整（依据主人在事项 #34 的决定）**：原计划由 `Scripts/render-app-icon.swift` 程序内绘制 A/B/C 概念并由主人挑选；现主人改为在 Figma 自行绘制最终图标并指示「你先别动了，设计就别管了，你把其他部分做完先」。因此：
   - **取消** `Scripts/render-app-icon.swift` 及其 `--concept`、`--verify`、`--stats` 接口，不创建该文件；白名单由 10 个文件调整为 **9 个文件**。
   - **测试 `test_master_icon_source` 改为纯资产与格式契约断言**：1024×1024、`hasAlpha=yes`、10 尺寸 iconset 与有效 `.icns` 往返；删除概念专属 `--concept` 与 teal/gold 像素比例断言（不再规定图标内部美术内容，给 Figma 最终素材留出自由创作空间）。
-  - **当前入库主源图为临时占位图**：仅为单色 teal 圆角方块，用于验证管线与替身/图标显示功能；README、PR 与路线图均如实标注。主人 Figma 图标到位后覆盖该 PNG 并重新构建/安装即完成最终换图。
+  - **当前入库主源图已换为主人正式图标**：早期打通管线时曾短暂使用单色圆角测试块，主人 Figma 图标到位后已逐字节覆盖替换（960×960 原稿重采样至 1024×1024）；README、PR 与路线图已同步改为正式图标表述，交付与截图均使用正式图标。
   - **保持不变的定稿契约**：`install-app.sh` 参数与路径校验（含 LF/CR/TAB）、C 替身工具 `create`/`resolve`/`is-alias` 与 `ResFileRefNum`/`ResError` 规则、staging + 独立备份回滚 trap（`install_verified` 标志）、`run_or_fail` 全 label 与 `mktemp` 全包装、stderr 首行 `install-app: ` 前缀、stdout 恰两行、测试全沙箱 + fake HOME 兜底、7 个测试函数名与顺序、`Package.swift`/`Sources`/`Tests`/`Scripts/check.sh` 零改动。
   - 此前草案中的「默认库验收第 3 条口径」若尚未经主人单独拍板，Draft PR 中如实标注默认库写入方式与隔离库验证边界，不代主人决定。
 
@@ -382,5 +382,10 @@ Issue #18 验收清单第 3 条原文要求「双击启动后使用默认日常�
 - **实现与文档状态**：非美术部分已按 TDD 完成实现并跑通全量门禁；本仓库基线为 `3c7444d`，`swift test` 实测 **52 项测试全部通过**（与主线一致，非 #20 分支数量）。`Scripts/check.sh`（自动包含新增 `80-desktop-icon-launcher.sh` 的 7 个测试函数）、`swift build`、`Scripts/build-app.sh`、`swift build --product LoveLifeDesktop` 均通过；`Scripts/check.d` 下保持 **0 处 `|| true`**（清理统一用 `try_quiet`）。
 - **C 工具与编译细节回写**：编译由 `compile_alias_tool` 经 `xcrun clang` 执行（保证 SDK sysroot 正确），替代早期草案的 `xcrun --find clang` 直接取路径方式；其余 C 规则（`ResFileRefNum`、`resFileOpen` 失败先关叉、`ResError` 检查、`bMount=false`、`is-alias` 区分悬空替身）均按计划原样实现。
 - **自动测试发现并修复的进程清理缺陷（已验证）**：首轮运行测试 6 后发现沙箱测试 App 残留孤儿进程——原因是 `mktemp` 返回的逻辑路径 `/var/...` 与二进制 `pwd -P` 物理路径 `/private/var/...` 前缀不一致，导致 `terminate_test_app` 的沙箱前缀守卫误判跳过清理并清空变量、后置断言又读了已清空的变量（假绿）。修复：脚本 `scratch` 统一规范化为 `pwd -P` 物理路径、守卫拒绝时 `fail` 而非静默放行、后置断言使用独立保存的 `t6_bin` 变量。修复后**连续运行 3 次 `80` 脚本全部通过且 0 沙箱孤儿进程残留**；此前残留的 4 个本次测试孤儿进程已按精确路径核对后清理，未触碰主人正在运行的桌面进程（PID 5471）及其他工作区进程。
-- **沙箱 UAT 与截图实测**（仓库外沙箱，截图未入库）：`install-app.sh` 安装到沙箱目录后，`mdls` 实测替身 `kMDItemContentType = "com.apple.alias-file"`、`kMDItemKind = "替身"`，`resolve` 解析结果与安装 `.app` 物理路径完全一致，重复安装幂等通过；经沙箱替身执行 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离目录>` 拉起 App（父进程为 launchd、无终端窗口），隔离库被创建且 `user_version=2`，写入虚构任务后窗口正常展示（截图 `03-installed-window.png`）。`01-finder-icon-and-alias.png` 为访达窗口实拍，可见 `.app` 与「爱生活」替身均显示 teal 占位图标。Dock 在宿主会话中自动隐藏且前台窗口遮挡，未强行改动主人 Dock 偏好，`02-dock-or-app-icon.png` 采用明确标注来源的 **`NSWorkspace` 实测应用图标展示图**（非 Dock 实时截屏），Dock 项指向沙箱安装 `.app` 已由 Dock `AXURL` 核对确认。测试用沙箱 App 进程与 Finder 测试窗口均已关闭清理。
-- **未做/待主人后续项（保持未勾选）**：未在真实 `/Applications` 或真实 `~/Desktop` 执行默认路径安装；未对真实默认日常库写入测试任务；未做 Finder 物理鼠标双击真实桌面的实拍验收；`Assets/Icon/AppIcon-1024.png` 仍为临时占位图，待主人 Figma 素材同名覆盖后重打包换图。
+- **沙箱 UAT 与截图实测**（仓库外沙箱，截图未入库）：`install-app.sh` 安装到沙箱目录后，`mdls` 实测替身 `kMDItemContentType = "com.apple.alias-file"`、`kMDItemKind = "替身"`，`resolve` 解析结果与安装 `.app` 物理路径完全一致，重复安装幂等通过；经沙箱替身执行 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离目录>` 拉起 App（父进程为 launchd、无终端窗口），隔离库被创建且 `user_version=2`，写入虚构任务后窗口正常展示（截图 `03-installed-window.png`）。`01-finder-icon-and-alias.png` 为访达窗口实拍，可见 `.app` 与「爱生活」替身均显示主人 Figma 正式图标（白底圆角方块配青绿几何造型）。正式图标换入后在全新沙箱路径重跑 UAT：替身 `mdls` 为 `com.apple.alias-file`，首次经替身 `open -n --env` 启动建隔离库 `user_version=2`，写入两条虚构任务退出后再次经替身启动重开窗口显示保留的两条虚构任务（`03-installed-window.png`）；`02-dock-or-app-icon.png` 采用明确标注来源的 **`NSWorkspace` 实测应用图标展示图**展示正式图标（非 Dock 实时截屏，因 Dock 在宿主会话自动隐藏且前台窗口遮挡，未强行改主人 Dock 偏好）。测试用沙箱 App 进程与 Finder 测试窗口均已关闭清理。
+- **未做/待主人后续项（保持未勾选）**：未在真实 `/Applications` 或真实 `~/Desktop` 执行默认路径安装；未对真实默认日常库写入测试任务；未做 Finder 物理鼠标双击真实桌面的实拍验收；`Assets/Icon/AppIcon-1024.png` 已替换为主人 Figma 正式图标（960×960 原稿重采样至 1024×1024），并用新图标重新打包与重新拍摄沙箱截图。
+
+### 10.2 正式 Figma 图标替换记录（2027-01-01）
+
+- 主人在 Figma 完成正式图标后，由协调者从 960×960 原始导出稿重采样得到 1024×1024 RGBA PNG（四角 alpha=0、`hasAlpha=yes`）。Worker 以 `cp` 直接逐字节复制到 `Assets/Icon/AppIcon-1024.png`，未做任何重绘、改色或二次尺寸压缩；复制后 SHA-256 与源文件一致（`a6f88cc9b3c216b95c4a98c8a86f4bf70f306bad7942b846d7b43b41ddbe52fd`），`cmp` 字节完全相同。
+- 测试 `80` 未写任何占位专属色值或哈希断言；仅同步更新测试 7 的 README 文案断言为包含 `Figma` 正式图标说明且不含「临时占位」字样。随后用全新沙箱路径重新执行安装、打包、自动门禁与截图，确认 `.app` 内 `AppIcon.icns` 解出的最大尺寸图为正式图标，访达中 App 与「爱生活」替身也显示正式图标。README、`docs/architecture.md`、`docs/roadmap.md` 与本设计/计划当前态描述已同步改为正式 Figma 图标；偏差记录仅保留演进过程说明。
