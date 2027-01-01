@@ -14,7 +14,7 @@ internal enum TaskCommands {
     private static let booleanFlags: Set<String> = ["clear-notes", "clear"]
     private static let commands: Set<String> = [
         "status", "add", "list", "task", "day", "week", "month", "range", "overdue",
-        "complete", "reopen", "cancel", "update", "reschedule", "set-goal", "clear-goal",
+        "complete", "reopen", "cancel", "delete", "update", "reschedule", "set-goal", "clear-goal",
         "set-parent", "clear-parent", "subtasks", "actions", "history", "reorder",
         "set-week", "clear-week", "set-month", "clear-month",
     ]
@@ -144,6 +144,10 @@ internal enum TaskCommands {
             default: task = try await service.cancel(id: id)
             }
             try options.write(task, text: taskText(task))
+        case "delete":
+            let id = singleID(options)
+            let task = try await service.deleteTask(id: id)
+            try options.write(task, text: "已删除 #\(task.id) \(task.title)")
         case "update":
             guard options.positionalArgs.count == 1 else { options.usageError() }
             allow(options, values: ["title", "notes"], bools: ["clear-notes"])

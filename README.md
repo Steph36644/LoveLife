@@ -22,6 +22,7 @@ export LOVELIFE_DATA_DIR="$(mktemp -d)"
 
 - `swift test` 运行核心与跨实例组合测试。
 - `Scripts/check.sh` 一次完成构建、测试和全部 `Scripts/check.d/*.sh` 隔离 CLI 验收，包括六进程并发、批量确认、备份恢复和外发字段负例。
+- 取消（`cancel`）保留任务记录；永久删除用 `.build/debug/lovelife --json delete <id>`（返回删除前快照，删除后 `task`/`list` 均查不到、`status.taskCount` 减少；关联行动与子任务保留并仅解除归属）。桌面端选中任务后可在详情面板底部「删除任务」区点「删除任务…」并在二次确认弹窗中确认永久删除。物理删除不可恢复，测试清理时可用循环逐个 `delete` 刚创建的测试任务 ID。
 - `swift build --product lovelife` 单独构建 CLI。自动化调用构建出的可执行文件，完整命令、JSON 与退出码见 [CLI 契约](docs/architecture.md#cli)。
 - `Scripts/build-app.sh` 生成本机临时签名的 `.build/LoveLife.app`，没有分发签名或公证；打包时会从 `Assets/Icon/AppIcon-1024.png` 生成多尺寸 `AppIcon.icns` 并写入 `CFBundleIconFile`（该 PNG 为主人 Figma 正式图标的 1024×1024 资产）。设置上述环境变量后运行 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop`，仍使用隔离库。
 
