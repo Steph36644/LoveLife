@@ -2,6 +2,8 @@
 
 > **执行方式**：按根 `AGENTS.md`「文档 → 工单 → TDD 实现」路径 B 执行。设计文档经独立审阅通过、且主人在 A/B/C 三个图标概念中选定一个后，在原 Worktree、原分支由原 Worker 按本计划逐个勾选 `- [ ]` 步骤执行。
 >
+> 2027-01-01 同步修订：并入主人补充视觉准则（积极向上、绝对禁用心形/爱心/闹钟/蓝色对勾商标、teal 青绿锚定界面色、参考 TickTick 极简几何风格但不抄其图形），图标概念已重做并替换为设计 §3.2「青芽向上」/ §3.3「舒展日页」/ §3.4「晨光跃升」；旧珊瑚红与心形初稿全部作废。
+>
 > 关联工单：Issue #18（`LL #18｜桌面一键启动图标与应用图标设计`）。
 >
 > **Spec**：
@@ -41,6 +43,11 @@
    - 自动 `open` 测试强制写成 `open -n --env LOVELIFE_DATA_DIR="$scratch/open-launch-data" <临时桌面替身>`，利用 `--env` 覆盖任何外部 `LOVELIFE_DATA_DIR`（设计 §2.4 已实测 `--env` 优先级高于外部 export）。清理进程只匹配本次 `$scratch` 内精确二进制物理路径，绝不 `pkill` / `killall`。
    - 测试文件与替身验证**不依赖 Spotlight `mdls` 的即时索引**（避免索引延迟 flaky），替身指向验证统一调用 `make-finder-alias resolve`。
 6. **Git 与汇报纪律**：所有截图、临时 SQLite、构建中间物均放仓库外临时目录或 `.build/`（已忽略），绝不提交进 Git。Draft PR 标题固定为 `LL #18｜桌面一键启动图标与应用图标设计`，正文单独一行 `Closes #18`。Worker 完成自测并提交 Draft PR 后立即停止：不合并、不关单、不清理 Worktree。
+7. **视觉设计红线（主人 2027-01-01 补充，定稿硬约束，设计 §3.0）**：
+   - **绝对禁止心形/爱心及心形变体、桃花心形、俗套闹钟堆叠、蓝色大对勾或任何 TickTick 商标造型**；`Scripts/render-app-icon.swift` 源码内**连 `heart` 字符串（不分大小写）都不得出现**（便于自动测试静态断言）。
+   - 气质积极向上（朝上生长/舒展/新一天晨光）、极简干净克制（主视觉部件 ≤ 3 个、无文字与细碎线）。
+   - 配色以 teal 锚点色阶（`#157A78`、`#1FA3A0`、`#2BB5AC`）为主色，配 `#F7F6F2`/`#FBF9F4` 暖米白、`#FFFFFF` 或浅青 `#D8F6F2`，少量暖金 `#FFC15E`（A/B 点缀）或 `#F6AC3D`/`#FFD06B`（C 日出主视觉）；**严禁沿用已作废初稿的珊瑚红/桃色/陶盆/蓝紫星轨色值**。
+   - 定稿 `Assets/Icon/AppIcon-1024.png` 必须与 `render-app-icon.swift` 的默认概念（`defaultConcept` = 主人选定的小写 `a`/`b`/`c`）字节级一致（`shasum -a 256` 相同），且只能使用设计 §3.2/§3.3/§3.4 对应的新几何参数与色表。
 
 ## 契约速查（实现与测试共同对照）
 
@@ -49,7 +56,7 @@
 - 用 `swiftc -O Scripts/render-app-icon.swift -o .build/tools/render-app-icon` 编译。
 - `render-app-icon <output.png>`：用内置 `defaultConcept`（主人选定概念的小写 `a`/`b`/`c`）输出 1024×1024 sRGB RGBA PNG。
 - `render-app-icon --concept <a|b|c> <output.png>`：输出指定概念；非法概念（如 `d`）、缺参数、多余参数时 stderr 非空、exit 非零，且不产生有效输出 PNG。
-- 绘制参数与精确色值完全按设计 §3.2（A）/ §3.3（B）/ §3.4（C）的超椭圆 squircle（inset 100，`n=5`）、构图坐标与色值实现。可直接迁移本阶段已在临时目录验证过的 `drawConceptA` / `drawConceptB` / `drawConceptC` 绘制逻辑（品牌色、阴影、几何均不变）。
+- 绘制参数与精确色值严格按设计 §3.2（A 青芽向上）/ §3.3（B 舒展日页）/ §3.4（C 晨光跃升）的超椭圆 squircle（inset 100，`n=5`）、构图坐标与 teal 色表实现，直接采用本阶段重做后已验证的三套新绘制函数与色值（不含 `drawHeart`、不含任何 `heart` 字样、不含旧珊瑚红或蓝紫初稿色值）。源码内需保留 `defaultConcept` 默认常量及 `test_master_icon_source` 所需 teal 锚点 HEX 字面量。
 
 ### B. `Scripts/install-app.sh` 内嵌 C 工具契约（设计 §5.4）
 
@@ -124,6 +131,7 @@ expect_arg_error() {
 4. **测试里的 `open` 复用了主人已经开着的 `/Applications` 正式实例或透传了外部 `LOVELIFE_DATA_DIR` 而碰到默认库**：钉死 `test_desktop_launcher_open_isolated_data_dir` 使用 `open -n --env LOVELIFE_DATA_DIR="$iso_data"`，并断言 `$iso_data/LoveLife.sqlite` 从无到有且 `user_version=2`；`LSEnvironment` 不存在断言钉在测试 2、4。
 5. **桌面同名普通文件/目录/符号链接被覆盖删除，或参数错误时已建目录/已启动慢速编译**：钉死 `test_install_collision_protection`（预检在写盘前，原文件字节不变、无临时目录残留）与 `test_install_help_and_invalid_args`（断言参数错误时目标临时目录根本未创建）。
 6. **`build-app.sh` 改 plist 排版踩中 `70-release-consistency.sh` 的版本 grep**：保持 `CFBundleShortVersionString` 与 `0.1.0` 同行，最后通过 `Scripts/check.sh` 全量回归钉死。
+7. **实现阶段误把旧版心形或珊瑚红初稿绘制代码带回定稿，违背主人视觉红线**：钉死 `test_master_icon_source` 的源码静态断言（无 `heart`、无旧色值、有 teal 锚点）及默认生成图与主源图 `shasum -a 256` 字节一致，并在 Task 8 PR 截图中人工核对实际 Dock 图标。
 
 ---
 
@@ -135,8 +143,13 @@ expect_arg_error() {
   2. `[ "$(sips -g pixelWidth "$src" | awk '/pixelWidth:/ {print $2}')" = "1024" ]`。
   3. `[ "$(sips -g pixelHeight "$src" | awk '/pixelHeight:/ {print $2}')" = "1024" ]`。
   4. `[ "$(sips -g format "$src" | awk '/format:/ {print $2}')" = "png" ]`。
-  5. `bytes="$(stat -f %z "$src")"` 且 `[ "$bytes" -gt 20000 ]`（防止纯色/全透明空白占位图蒙混过关；三个候选 1024 主图实测为 279 KB–654 KB）。
-  6. 自编译脚本自检（不依赖 `.build/tools` 预先存在，保证干净克隆跑 `Scripts/check.sh` 也成立）：
+  5. `bytes="$(stat -f %z "$src")"` 且 `[ "$bytes" -gt 20000 ]`（防止纯色/全透明空白占位图蒙混过关；本版三个 teal 候选 1024 主图实测约 393 KB–507 KB）。
+  6. 视觉红线静态源码门禁（防误把旧心形或珊瑚红初稿代码拷回）：
+     `if grep -qi 'heart' Scripts/render-app-icon.swift; then fail "icon source must not contain any heart element/code"; fi`
+     `if grep -Eiq '#(FF965E|FA5B63|E73866|FF6F59|EC3B63|E83E63|FFFBF2|F3E5CB|2BB27E|137051|4065DA|4D46C0|703EB6|FFE27D|FFAC2F)' Scripts/render-app-icon.swift; then fail "icon source contains retired draft palette"; fi`
+     `grep -q '#1FA3A0' Scripts/render-app-icon.swift || fail "icon source missing primary teal anchor #1FA3A0"`
+     `grep -Eq '#(157A78|2BB5AC)' Scripts/render-app-icon.swift || fail "icon source missing secondary teal anchor";`
+  7. 自编译脚本自检（不依赖 `.build/tools` 预先存在，保证干净克隆跑 `Scripts/check.sh` 也成立）：
      `mkdir -p "$scratch/icon-tool"` 后执行 `swiftc -O Scripts/render-app-icon.swift -o "$scratch/icon-tool/render-app-icon"`（编译失败即测试失败）；
      用 `"$scratch/icon-tool/render-app-icon" "$scratch/regen-default.png"` 再生成一张默认概念图，断言它是 1024×1024 PNG 且与 `Assets/Icon/AppIcon-1024.png` 的 `shasum -a 256` 哈希完全一致（证明提交的主源图与脚本默认概念同源同步）；
      负例：`actual=0; "$scratch/icon-tool/render-app-icon" --concept d "$scratch/bad-concept.png" >"$scratch/rico" 2>"$scratch/rie" || actual=$?`，断言 `[ "$actual" -ne 0 ]`、`[ ! -e "$scratch/bad-concept.png" ]`、`[ -s "$scratch/rie" ]`（参数拒绝发生在写文件前）。
@@ -148,7 +161,7 @@ expect_arg_error() {
   `swiftc -O Scripts/render-app-icon.swift -o .build/tools/render-app-icon`
   `.build/tools/render-app-icon Assets/Icon/AppIcon-1024.png`（走默认概念入口，与显式 `--concept` 共用同一 `writePNG` 写出函数，保证主源图与默认入口字节一致）
   自检 `sips -g pixelWidth -g pixelHeight` 为 1024×1024，并用图片查看工具（ReadMediaFile）肉眼确认与选定概念预览一致、非空白。
-- [ ] **Step 1.4（确认绿）** 重跑 Step 1.2 命令，预期 exit 0（测试 6 条断言全绿：尺寸/格式/非空、脚本可编译、默认输出与主源图 `shasum -a 256` 一致、`--concept d` 拒绝且不写文件）。确认 `test_master_icon_source` 所有断言在 Step 1.2 缺脚本/缺主图时均已经历失败路径（因 Step 1.2 第 1 条即失败，Worker 可在实现过程中临时只写主图不提交脚本看其第 6 条失败，确保自检段也见过红），记录结果。
+- [ ] **Step 1.4（确认绿）** 重跑 Step 1.2 命令，预期 exit 0（测试全部断言全绿：尺寸/格式/非空、视觉红线静态源码门禁通过、脚本可编译、默认输出与主源图 `shasum -a 256` 一致、`--concept d` 拒绝且不写文件）。确认 `test_master_icon_source` 所有断言在 Step 1.2 缺脚本/缺主图时均已经历失败路径（因 Step 1.2 第 1 条即失败，Worker 可在实现过程中临时只写主图不提交脚本看其第 6 条失败，确保自检段也见过红），记录结果。
 - [ ] **Step 1.5（重构）** 检查 `render-app-icon.swift` 无硬编码个人路径、无网络/第三方 import，色值与设计 §3 表格一致；重跑测试保持全绿。单独提交（可选 commit：`feat: add app icon renderer and master icon for LL #18`），不 push。
 
 ## Task 2（Cycle 2）：`build-app.sh` 集成 `.icns` 与 `CFBundleIconFile`（R18-01、R18-02，AC18-01/02）
@@ -338,7 +351,7 @@ expect_arg_error() {
 - [ ] 推送当前任务分支到 origin 并创建 **Draft PR**（仅本 Task 8 允许 push 与建 Draft PR；前面阶段与本阶段实现过程中不提前 push）：
   - 标题固定：`LL #18｜桌面一键启动图标与应用图标设计`
   - 正文使用 `.github/pull_request_template.md` 模板，**单独一行**写 `Closes #18`，其余部分填写：
-    - `## 变更`：列出 10 个白名单文件对应的改动、选定的图标概念编号与三方案挑选记录链接（Issue #18 评论）、安装位置与经典 Finder 替身选择理由（简述 AppleScript 挂起/bookmark 误开文本编辑器/符号链接差异实测结论）。
+    - `## 变更`：列出 10 个白名单文件对应的改动、选定的图标概念编号与名称（A 青芽向上 / B 舒展日页 / C 晨光跃升）及三方案挑选记录链接（Issue #18 评论）、安装位置与经典 Finder 替身选择理由（简述 AppleScript 挂起/bookmark 误开文本编辑器/符号链接差异实测结论）。
     - `## 验收与测试`：逐项对照 Issue #18 验收清单与 `AC18-01`–`AC18-06`，粘贴 `swift build`、`swift test`、`Scripts/build-app.sh`、`Scripts/check.sh`（含 `80-desktop-icon-launcher.sh` 7 个测试函数全绿）与 README 命令实跑结果、默认库保护方式与未验证项。
     - `## 界面实际效果`：附真实桌面图标、访达图标、Dock 图标与启动窗口截图（脱敏、虚构数据），写明 `$SHOT_DIR` 路径及已附状态；示意图不冒充实测图。
     - `## 风险`：写明 ad-hoc 本机签名无分发公证、Carbon `FSNewAlias*` API 为系统已标记 deprecated 但当前 macOS 仍导出（已有自动测试钉死）、Core 无删除任务接口故默认库写入采用主人真实任务或隔离库替代验证、非 admin 默认 `/Applications` 不可写时需用 `--dest-dir "$HOME/Applications"`。
