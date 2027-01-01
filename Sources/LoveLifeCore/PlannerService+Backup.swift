@@ -4,6 +4,10 @@ import SQLite3
 
 extension PlannerService {
     public func makeBackup(toDirectory directory: String) throws -> BackupInfo {
+        try writeBackup(toDirectory: directory, fileNamePrefix: "LoveLife")
+    }
+
+    internal func writeBackup(toDirectory directory: String, fileNamePrefix: String) throws -> BackupInfo {
         guard directory.hasPrefix("/"), !directory.contains("\0") else {
             throw PlannerError.invalidDirectory
         }
@@ -32,7 +36,7 @@ extension PlannerService {
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = timeZone
         let targetURL = try reserveBackupFile(
-            in: directoryURL, stamp: formatter.string(from: createdAt)
+            in: directoryURL, stamp: formatter.string(from: createdAt), fileNamePrefix: fileNamePrefix
         )
 
         do {
@@ -42,6 +46,7 @@ extension PlannerService {
                 at: targetURL, expectedSchemaRange: 1...SQLiteStore.migrations.count
             )
             try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+            try removeEmptySidecars(at: targetURL.path)
             let sourceStatus = try source.status()
             let attributes = try fileManager.attributesOfItem(atPath: targetURL.path)
             let sizeBytes = (attributes[.size] as? NSNumber)?.int64Value ?? 0
@@ -125,11 +130,13 @@ extension PlannerService {
         try temporaryStore.backup(to: liveStore)
     }
 
-    private func reserveBackupFile(in directory: URL, stamp: String) throws -> URL {
+    private func reserveBackupFile(
+        in directory: URL, stamp: String, fileNamePrefix: String
+    ) throws -> URL {
         var counter = 0
         while true {
             let suffix = counter == 0 ? "" : "-\(counter)"
-            let target = directory.appendingPathComponent("LoveLife-\(stamp)\(suffix).sqlite")
+            let target = directory.appendingPathComponent("\(fileNamePrefix)-\(stamp)\(suffix).sqlite")
             let descriptor = open(target.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
             if descriptor >= 0 {
                 guard close(descriptor) == 0 else {
@@ -143,6 +150,21 @@ extension PlannerService {
                 continue
             }
             throw PlannerError.storageUnavailable
+        }
+    }
+
+    private func removeEmptySidecars(at path: String) throws {
+        let fileManager = FileManager.default
+        let walPath = path + "-wal"
+        if fileManager.fileExists(atPath: walPath) {
+            let attributes = try fileManager.attributesOfItem(atPath: walPath)
+            guard (attributes[.size] as? NSNumber)?.int64Value == 0 else {
+                throw PlannerError.storageUnavailable
+            }
+            try fileManager.removeItem(atPath: walPath)
+        }
+        if fileManager.fileExists(atPath: path + "-shm") {
+            try fileManager.removeItem(atPath: path + "-shm")
         }
     }
 
