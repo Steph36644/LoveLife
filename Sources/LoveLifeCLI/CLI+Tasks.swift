@@ -145,9 +145,16 @@ internal enum TaskCommands {
             }
             try options.write(task, text: taskText(task))
         case "delete":
-            let id = singleID(options)
-            let task = try await service.deleteTask(id: id)
-            try options.write(task, text: "已删除 #\(task.id) \(task.title)")
+            guard !options.positionalArgs.isEmpty else { options.usageError() }
+            allow(options, values: [])
+            let ids = options.positionalArgs.map { parseID($0, options) }
+            if ids.count == 1 {
+                let task = try await service.deleteTask(id: ids[0])
+                try options.write(task, text: "已删除 #\(task.id) \(task.title)")
+            } else {
+                let tasks = try await service.deleteTasks(ids: ids)
+                try options.write(tasks, text: tasks.map { "已删除 #\($0.id) \($0.title)" }.joined(separator: "\n"))
+            }
         case "update":
             guard options.positionalArgs.count == 1 else { options.usageError() }
             allow(options, values: ["title", "notes"], bools: ["clear-notes"])
