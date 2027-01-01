@@ -26,6 +26,7 @@ struct TaskDetailView: View {
     @State private var newSubtask = ""
     @State private var showingGoals = false
     @State private var showingParentPicker = false
+    @State private var showingDeleteConfirmation = false
 
     private var task: TaskRecord { detail.task }
     private var hasUnsavedDetails: Bool { title != originalTitle || notes != originalNotes }
@@ -42,6 +43,7 @@ struct TaskDetailView: View {
                 relationSection.disabled(isReadOnly)
                 subtasksSection.disabled(isReadOnly)
                 historySection
+                deleteSection
                 if hasUnsavedDetails {
                     Label("有未保存修改；切换任务不会自动写入标题或备注。", systemImage: "exclamationmark.circle")
                         .font(.caption).foregroundStyle(.orange)
@@ -69,6 +71,19 @@ struct TaskDetailView: View {
         }
         .sheet(isPresented: $showingParentPicker) {
             ParentTaskPickerSheet(taskID: task.id)
+        }
+        .confirmationDialog(
+            "永久删除这个任务？",
+            isPresented: $showingDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("永久删除", role: .destructive) {
+                guard !store.isBusy, !isReadOnly else { return }
+                Task { await store.deleteTask(id: task.id) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。")
         }
     }
 
@@ -278,6 +293,19 @@ struct TaskDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if event.id != detail.history.last?.id { Divider() }
                 }
+            }
+        }
+    }
+
+    private var deleteSection: some View {
+        section("删除任务") {
+            Text("永久删除不可恢复；只想停止做这件事时请用上方「取消任务」。")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("删除任务…", role: .destructive) { showingDeleteConfirmation = true }
+                .disabled(store.isBusy || isReadOnly)
+                .accessibilityLabel("删除任务…")
+            if let error = store.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
         }
     }

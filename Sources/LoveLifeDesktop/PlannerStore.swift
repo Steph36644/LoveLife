@@ -312,6 +312,25 @@ final class PlannerStore {
         }
     }
 
+    @discardableResult
+    func deleteTask(id: Int64) async -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            _ = try await service.deleteTask(id: id)
+            goalTitleCache[id] = nil
+            if selectedTaskID == id {
+                await selectTask(nil)
+            }
+            await refresh()
+            return true
+        } catch {
+            setError(error.localizedDescription)
+            return false
+        }
+    }
+
     func setError(_ message: String) {
         errorMessage = message
         isShowingStaleData = false

@@ -17,6 +17,7 @@ private let usage = """
   range <from> <to> [--as-of D] [--fields 字段...]
   overdue [--as-of D] [--fields 字段...]
   complete <id> / reopen <id> / cancel <id>
+  delete <id>                         永久删除任务（不可恢复；返回删除前快照，Agent 删除前先 task 核对）
   update <id> [--title T] [--notes N | --clear-notes]
   reschedule <id> [--date D | --from F --to T | --clear]
   set-goal <taskID> <goalID> / clear-goal <taskID>

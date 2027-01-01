@@ -19,11 +19,11 @@
 3. 在事务外执行并读回 `PRAGMA journal_mode = WAL`；`BUSY`/`LOCKED` 时每 10ms 重试，总上限 3 秒。
 4. 在 `BEGIN IMMEDIATE` 内重读版本并执行追加迁移。主库权限设为 `0600`，数据目录为 `0700`。
 
-多步写入经 `withStoreTransaction` 在同一连接、同一 `BEGIN IMMEDIATE` 事务内完成；事务闭包同步执行，不嵌套公开服务方法或再次打开连接。`dayPlan` 使用单连接 `BEGIN DEFERRED` 只读事务，让任务、改期痕迹和关联读取共享快照且不获取写锁。SQL 分层为 `Store+Tasks.swift`、`Store+Collections.swift`、`Store+Periods.swift`、`Store+History.swift` 和 `Store+Backup.swift`。
+多步写入经 `withStoreTransaction` 在同一连接、同一 `BEGIN IMMEDIATE` 事务内完成；事务闭包同步执行，不嵌套公开服务方法或再次打开连接。`dayPlan` 使用单连接 `BEGIN DEFERRED` 只读事务，让任务、改期痕迹和关联读取共享快照且不获取写锁。SQL 分层为 `Store+Tasks.swift`、`Store+Collections.swift`、`Store+Periods.swift`、`Store+History.swift`、`Store+Deletion.swift` 和 `Store+Backup.swift`。
 
 ### 公开接口分组
 
-以下方法均属于 `public actor PlannerService`；`add` 与 `reschedule` 带 `@discardableResult`。
+以下方法均属于 `public actor PlannerService`；`add`、`reschedule` 与 `deleteTask` 带 `@discardableResult`。
 
 | 分组 | 签名 | 返回与主要约束 |
 | --- | --- | --- |
@@ -31,6 +31,7 @@
 | 状态 | `status()` / `todayString()` / `list()` | `StoreStatus` / 本地日键 / 按 ID 降序的完整 `[TaskRecord]`。 |
 | 新增与详情 | `add(title:notes:listID:start:end:weekKey:monthKey:weekGoalID:parentTaskID:)`；`task(id:)`；`updateTask(id:title:notes:)` | 标题在打开库前校验；除 `title` 外参数均可省略。详情含备注，更新参数 `nil` 表示不修改。 |
 | 状态与历史 | `complete(id:)` / `reopen(id:)` / `cancel(id:)` / `history(taskID:)` | 三状态互不连带子任务或目标；重复完成幂等。历史按事件 ID 升序，不含备注正文。 |
+| 删除 | `deleteTask(id:)` | 物理删除并返回删除前 `TaskRecord` 快照；单事务先解除他人 `week_goal_id`/`parent_task_id`（置 NULL、`revision` +1 并写 `goal_changed`/`parent_changed` 事件）并删自身 `task_events`，不删清单、不影响复盘与数字；不存在或重复删除抛 `notFound`。 |
 | 排期与归属 | `reschedule(id:start:end:)`；`setWeekList(taskID:weekKey:)`；`setMonthList(taskID:monthKey:)` | 单日、闭区间或清除排期；改期保留 ID、目录、周月归属与关联。周键归一化为周一。 |
 | 关联 | `setWeekGoal(taskID:goalID:)`；`setParent(taskID:parentID:)`；`linkedActions(goalID:)`；`subtasks(parentID:)` | 周目标为零或一个；子任务最多一层。反查返回含备注的完整 `[TaskRecord]`。 |
 | 计划查询 | `dayPlan(date:asOf:)`；`weekPlan(containing:asOf:)`；`monthPlan(month:asOf:)`；`queryRange(from:to:asOf:)`；`overdueTasks(asOf:)` | 返回 `DayPlan`、`PeriodPlan` 或 `[PlannedTask]`；`asOf` 只影响逾期计算。 |
@@ -63,7 +64,7 @@
 | `period_numbers` | 周、月任意字段名的有限 `REAL` 数值。 |
 | `task_events` | 创建、改期、状态、详情、目录、目标、父子关联历史。 |
 
-排期成对与起止顺序由两个 `tasks_schedule_insert/update` 触发器兜底，另有计划、周月、目录、关联和事件索引。v1→v2 在单个写事务内追加列与表；旧任务保留 ID、标题和创建时间，新排期字段为 `NULL`，不从创建时间推断计划日。迁移只允许末尾追加，拒绝降级。
+排期成对与起止顺序由两个 `tasks_schedule_insert/update` 触发器兜底，另有计划、周月、目录、关联和事件索引。v1→v2 在单个写事务内追加列与表；旧任务保留 ID、标题和创建时间，新排期字段为 `NULL`，不从创建时间推断计划日。迁移只允许末尾追加，拒绝降级。任务删除为行级物理删除，在同一写事务内清理 `task_events` 与外键引用后删除 `tasks` 行，不新增迁移，`schemaVersion`/`user_version` 仍为 2，仍为 5 张表。
 
 ### 备份与恢复
 
@@ -88,6 +89,7 @@
 | 新增 | `add <标题> [--notes N] [--date D \| --from F --to T] [--list ID] [--week D] [--month YYYY-MM] [--goal ID] [--parent ID]` | 返回 `TaskRecord`。`--date` 与 `--from/--to` 互斥，范围两个 flag 必须同时出现。 |
 | 计划查询 | `day <D>`；`week <D>`；`month <YYYY-MM>`；`range <F> <T>`；`overdue` | 均可加 `--as-of D --fields f1,f2`。`day` 顶层保留 `date/items/movedAway`，`week/month` 保留 `periodType/periodKey/items`，投影只作用于 `items`。 |
 | 状态 | `complete <id>`；`reopen <id>`；`cancel <id>` | 返回更新后的 `TaskRecord`。 |
+| 删除 | `delete <id>` | 永久物理删除，返回被删前 `TaskRecord` 快照；关联行动与子任务保留并仅解除归属。不可恢复，Agent 删除前应先 `task` 读取并向用户说明确认；不存在或重复删除报 `not_found` exit 2。 |
 | 详情 | `update <id> [--title T] [--notes N \| --clear-notes]` | 至少给一个编辑 flag；`--notes` 与 `--clear-notes` 互斥。 |
 | 改期 | `reschedule <id> [--date D \| --from F --to T \| --clear]` | 三种模式必须且只能给一个。 |
 | 关联 | `set-goal <taskID> <goalID>`；`clear-goal <taskID>`；`set-parent <taskID> <parentID>`；`clear-parent <taskID>` | 返回 `TaskRecord`；Core 拒绝自关联、任务循环和多层父子。 |
@@ -134,7 +136,7 @@
 | 2 | `invalid_field` | 数字字段名无效。 |
 | 2 | `invalid_number` | 数字无法解析或不是有限值。 |
 | 2 | `invalid_period` | 周期类型或键无效，包括对日记录读写数字。 |
-| 2 | `not_found` | 指定任务、目录或关联对象不存在。 |
+| 2 | `not_found` | 指定任务、目录或关联对象不存在（含删除目标不存在、重复删除已删任务，或对已删 ID 查历史/关联）。 |
 | 2 | `task_cycle` | 父子任务自指、成环或超过一层。 |
 | 2 | `collection_cycle` | 目录移入自身或后代。 |
 | 2 | `invalid_relation` | 目录或任务关联组合无效。 |
