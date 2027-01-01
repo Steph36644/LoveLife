@@ -243,7 +243,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 
 - `render-app-icon <output.png>`：用内置 `defaultConcept` 生成 1024×1024 PNG。
 - `render-app-icon --concept <a|b|c> <output.png>`：`a`、`b`、`c` **三个值永远合法**，分别生成对应概念 1024×1024 PNG；`--concept` 值不在 `a/b/c` 内（如 `d`、空串）、缺输出路径或多余参数时：stderr 非空、exit `2`、stdout 为空，且**绝不创建输出文件**（断言 `[ ! -e <out> ]` 与输出父目录未被误建）。
-- `render-app-icon --verify <pngA> <pngB>`：把两张 PNG 解码到相同像素尺寸（1024×1024）的 32 位 sRGB RGBA 位图（`CGColorSpace(name: .sRGB)`、`premultipliedLast` alpha、`bytesPerRow = width * 4`）并逐字节比较 RGBA 像素：尺寸一致且全部字节相等时 stdout 为空、exit `0`；尺寸不同或像素不同则 stderr 写差异说明、exit `1`。解码失败同样 stderr 报错、exit `1`。
+- `render-app-icon --verify <pngA> <pngB>`：**先分别读取两张 PNG 解码后源 `CGImage` 的原生 `width` 与 `height`（像素尺寸），任一宽度或高度不同立即 stderr 报错并 exit `1`，不做缩放/拉伸到同尺寸**；只有原生宽高完全一致时，才各自按该原生尺寸解码为 32 位 sRGB RGBA 位图（`CGColorSpace(name: .sRGB)`、`premultipliedLast` alpha、`bytesPerRow = width * 4`）并逐字节比较 RGBA 像素：全部字节相等时 stdout 为空、exit `0`；像素不同则 stderr 写差异说明、exit `1`。解码失败同样 stderr 报错、exit `1`。
 - `render-app-icon --stats <png>`：把 PNG 按上述同一规则解码为 sRGB RGBA8888 位图并计算指标，stdout 按下列固定键名各输出一行 `key=value`（数值十进制，`ratio` 用 6 位小数或高精度小数），供测试用 `awk` 断言（不在测试里手搓 JPEG/PNG 解码器）：
   - `width`、`height`：解码宽度与高度（正整数）。
   - `corner_alpha_max`：四角像素 `(0,0)`、`(w-1,0)`、`(0,h-1)`、`(w-1,h-1)` 的 alpha 最大值（整数，0–255）。
@@ -319,16 +319,18 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 | --- | --- | --- | --- |
 | `--help` / `-h` | `0` | 多行用法说明，含 `--dest-dir` 与 `--desktop-dir` | 空（测试不断言成功 stderr） |
 | 参数/路径校验失败（非绝对、空串、`/`、含 LF/CR/TAB、未知参数、缺参数值、裸位置参数、`HOME` 为空且未给 `--desktop-dir`） | `2` | **空（0 字节）** | **恰 1 行**，以 `install-app: ` 开头（固定说明文本，不回显含换行/回车的原始参数） |
-| 运行期失败（目录冲突、不可写、`mktemp` 失败、`xcrun --find clang` 失败、`clang` 编译失败、`build-app.sh` 失败、`ditto` 失败、`codesign` 重签/验证失败、`create` 或 `resolve` 自检失败） | **统一 `1`**（脚本把所有关键外部命令包在 `if ! ...` 分支中显式 `exit 1`，不让 `set -e` 裸退） | **空（0 字节）**（所有子命令 stdout 均重定向到临时文件/变量或 `/dev/null`，只在全部成功末尾 `printf` 两行路径） | **非空且首行以 `install-app: ` 开头**：先把子命令 stderr 捕获到临时日志文件，失败时先向 stderr 打印一行 `install-app: <步骤> failed`（固定文本），再追加底层 stderr/日志尾部，保证首行前缀契约成立 |
+| 运行期失败（目录冲突、不可写、`mktemp` 失败、`xcrun --find clang` 失败、`clang` 编译失败、`build-app.sh` 失败、`ditto` 失败、`codesign` 重签/验证失败、`create` 或 `resolve` 自检失败） | **统一 `1`**（脚本把所有关键外部命令包在 `if ! ...` 分支中显式 `exit 1`，不让 `set -e` 裸退） | **空（0 字节）**（所有子命令 stdout 均重定向到临时文件/变量或 `/dev/null`，只在全部成功末尾 `printf` 两行路径） | **非空且首行以 `install-app: ` 开头**：把子命令 stderr 捕获到临时日志文件（`$work_tmp` 尚未创建时，用 `if ! out="$(cmd 2>&1)"` 把 stderr 合并进命令替换变量捕获，成功后再把 `out` 赋给目标变量），失败时先向 stderr 打印一行 `install-app: <步骤> failed`（固定文本），再追加底层 stderr/日志尾部，保证首行前缀契约成立；所有 `mktemp`、`mkdir`、`mv`、`rm` 与编译/打包/签名命令均无例外地包裹（禁止裸 `set -e` 退出） |
 
 成功时 stdout 恰两行（均为 `(cd 目录 && pwd -P)` 规范化后的物理绝对路径）：第 1 行 `<dest_dir_phys>/LoveLife.app`，第 2 行 `<desktop_dir_phys>/爱生活`，各以换行结尾。
 
 ### 5.3 脚本内部执行顺序（安全保护一次写对）
 
 1. **解析与校验参数**（§5.2）：`--help` 直接 exit 0；非法参数走统一 `arg_fail` 打印固定一行到 stderr 并 `exit 2`。
-2. **编译经典替身小工具**（在任何 `swift build` / App 安装写入前完成，供预检与后续使用）：
-   - 先用系统 `mktemp -d`（默认系统临时目录）创建脚本临时工作目录 `work_tmp`，把内嵌 C 源码写入 `$work_tmp/make-finder-alias.c`；编译器路径：若 `xcrun` 存在则 `if ! cc_cmd="$(xcrun --find clang 2>"$work_tmp/xcrun.err")"; then` 报 `install-app: xcrun clang not found` 退出 `1`；无 `xcrun` 则用 `clang`。
-   - `mkdir -p .build/tools` 后把工具编译到 `.build/tools/.make-finder-alias.tmp.$$`（先确认目标路径在 `.build/tools` 下），成功后 `mv` 到 `.build/tools/make-finder-alias`；编译失败把 stderr 日志捕获后按 §5.2 运行期格式打印（首行 `install-app: ` 前缀）并 `exit 1`。
+2. **初始化回滚/trap 与编译经典替身小工具**（在任何 `swift build` / App 安装写入前完成）：
+   - 脚本顶部初始化回滚状态变量 `install_verified=0`、`tmp_stage=""`、`backup_dir=""`、`tmp_desk=""`、`work_tmp=""`，并注册 `trap`（见步骤 4 的回滚与清理规则；信号 `HUP INT TERM` 用 `trap 'exit 1' HUP INT TERM` 转成非零 exit 后进入 `EXIT` trap）。
+   - 创建 `work_tmp` 用 `if ! mk_out="$(mktemp -d 2>&1)"; then` 包装：失败时先输出 `install-app: create work tmp directory failed` 再输出捕获内容并 exit 1（此时 `work_tmp` 尚未创建，**不往 `$work_tmp` 内重定向日志文件**）；成功后 `work_tmp="$mk_out"`。把内嵌 C 源码写入 `$work_tmp/make-finder-alias.c`。
+   - 编译器路径：若 `xcrun` 存在则 `if ! cc_cmd="$(xcrun --find clang 2>"$work_tmp/xcrun.err")"; then` 报 `install-app: ` 首行并 exit 1；无 `xcrun` 则用 `clang`。
+   - `mkdir -p .build/tools`（经 `run_or_fail "mkdir tools dir" mkdir -p .build/tools` 完整带 label 形式）后把工具编译到 `.build/tools/.make-finder-alias.tmp.$$` 并 `mv` 到 `.build/tools/make-finder-alias`（分别用 label `"compile finder alias tool"` 与 `"install finder alias tool"` 的完整 `run_or_fail` 调用执行，完整命令见计划 Step 4.3）；失败捕获 stderr 后按 §5.2 运行期格式打印（首行 `install-app: ` 前缀）并 `exit 1`。
 3. **预检目标目录与桌面冲突（安全分支一次写全，放在 `build-app.sh` 之前）**：
    - `dest_dir` 若已存在但不是目录（`[ -e "$dest_dir" ] && [ ! -d "$dest_dir" ]`）→ 报错 `exit 1`。
    - `desktop_entry="$desktop_dir/爱生活"`：
@@ -336,23 +338,24 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
      - 若已存在普通文件（`[ -e "$desktop_entry" ]`）→ 调用 `.build/tools/make-finder-alias is-alias "$desktop_entry"`（输出重定向）：**exit 0 表示它是可识别的经典 `alis` 替身（即使目标已被手动删除而悬空，也允许重装替换）；exit 非 0 表示普通用户文件或非替身文件，拒绝覆盖并 `exit 1`**。注意这里**不能用 `resolve` 判断能否替换**，因为悬空替身 `resolve` 必然失败但仍是合法的替身文件。
    - 若 `desktop_dir` 已存在但不是目录（`[ -e "$desktop_dir" ] && [ ! -d "$desktop_dir" ]`）→ 报错 `exit 1`。
 4. **构建并安装 `.app`（同卷 staging 后移动替换并带失败回滚，不称目录整体「原子替换」）**：
-   - `if ! mkdir -p "$dest_dir" 2>"$log"; then` 报错提示可写性与 `--dest-dir "$HOME/Applications"`，`exit 1`。
-   - `sh Scripts/build-app.sh >"$log" 2>&1`（失败先打 `install-app: build-app failed` 再附日志尾部，`exit 1`），确认 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop` 可执行。
+   - 所有 `mkdir`/`mv`/`rm`/`ditto`/`codesign` 调用一律使用带 label 的 `run_or_fail "<非空label>" <cmd...>`（定义 `rof_label="$1"; shift` 后执行 `"$@"`，用 `$work_tmp` 下临时文件捕获子命令 stdout/stderr；失败先打 `install-app: <label> failed` 到 stderr 再追加捕获日志并 `exit 1`）或等价显式 `if !` 包装，**每个 `run_or_fail` 调用点都完整给出 label，绝不写漏掉 label 的形式**。`mktemp` 因 stdout 路径需要接收，用独立输出变量写法：`if ! mk_out="$(mktemp -d "$dest_dir/.lovelife-stage.XXXXXX" 2>&1)"; then`（先打 `install-app:` 行再打印 `mk_out` 内容并 exit 1）`fi; tmp_stage="$mk_out"`，`backup_dir` 同理。
+   - `run_or_fail "mkdir dest dir" mkdir -p "$dest_dir"`；`if ! sh Scripts/build-app.sh >"$work_tmp/build.log" 2>&1; then` 打 `install-app: build-app failed` 首行并 `tail` 日志到 stderr 后 `exit 1`；确认 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop` 可执行。
    - `tmp_stage` 与 `backup_dir` 分开创建，**旧备份绝不放进随后会被清理的 `$tmp_stage` 内**：
      - `tmp_stage`：`mktemp -d "$dest_dir/.lovelife-stage.XXXXXX"`（同卷，存新 App 暂存）。
      - `backup_dir`：`mktemp -d "$dest_dir/.lovelife-backup.XXXXXX"`（同卷独立目录，存旧 App 备份 `$backup_dir/LoveLife.app`）。
-   - `ditto ".build/LoveLife.app" "$tmp_stage/LoveLife.app"`（stdout/stderr 捕获）→ 临时副本上 `codesign --force --sign -`（stdout `>/dev/null`，stderr 捕获）与 `codesign --verify --strict`；全部成功才继续替换。
-   - 若 `$installed_app` 已存在：`mv "$installed_app" "$backup_dir/LoveLife.app"`；随后 `mv "$tmp_stage/LoveLife.app" "$installed_app"`；若这一步 `mv` 失败且备份存在，立即把备份 `mv` 回 `$installed_app` 并 `exit 1`。
-   - 对**最终安装路径**执行 `codesign --verify --strict "$installed_app"`：若失败，脚本 `exit 1` 交由 `trap` 的回滚逻辑处理（若 `$installed_app` 需移除后恢复备份见下方 trap 规则——为简单可靠，最终验证失败分支先 `mv "$installed_app" "$tmp_stage/bad-LoveLife.app"` 把坏包移出目标位再显式 `exit 1`，确保 `$installed_app` 不存在时 `trap` 把旧备份恢复回 `$installed_app`）。
-   - **只有最终路径 `codesign --verify --strict` 成功后才删除备份**：`rm -rf "$backup_dir"` 与 `rm -rf "$tmp_stage"`（使用受保护的清理函数，仅清理符合命名规则的脚本变量目录），并把脚本内 `backup_dir=""`、`tmp_stage=""` 置空，防止 `trap` 二次处理。
-   - `trap`（脚本内 `EXIT`，也可覆盖 HUP/INT/TERM 转 exit）退出清理顺序：
-     1. **先回滚检查**：若 `backup_dir` 非空且 `$backup_dir/LoveLife.app` 存在：若 `$installed_app` 不存在则 `mv` 恢复备份；若 `$installed_app` 已存在且为本次成功验证后的包则无需恢复，仅清理备份。清理 `$tmp_stage`、`$tmp_desk`、`backup_dir` 时用非空变量 + 目录名模式双重校验（`case "$p" in */.lovelife-stage.*|*/.lovelife-backup.*|*/.lovelife-install.*)` 匹配 `mktemp` 随机后缀前缀，**不能写「以 `.lovelife-stage.` 结尾」这种永远匹配不上随机尾缀的判断**），不匹配则跳过 `rm`。
-5. **创建桌面目录并生成经典 Finder 替身**：
-   - 在 `mktemp` 桌面临时目录之前显式 `if ! mkdir -p "$desktop_dir" 2>"$log"; then` 报 `install-app: ` 前缀错误并 `exit 1`（支持测试传入尚不存在的嵌套 `--desktop-dir`）。
-   - `tmp_desk`：`mktemp -d "$desktop_dir/.lovelife-install.XXXXXX"`。
-   - `.build/tools/make-finder-alias create "$installed_app_phys" "$tmp_desk/爱生活"`：`create` 本身成功 stdout 必须为空，脚本调用处仍统一重定向 `>/dev/null` 捕获异常输出（子工具 stderr 捕获到日志以便失败时按 §5.2 格式输出）。
-   - **自检**：`resolved_path="$(.build/tools/make-finder-alias resolve "$tmp_desk/爱生活")"`（`resolve` 的 stdout 只被脚本捕获进变量，**绝不直接漏进安装脚本 stdout**），比较 `(cd "$resolved_path" && pwd -P)` 与 `installed_app_phys="$(cd "$installed_app" && pwd -P)"` **完全一致**（消除 `/var` 与 `/private/var` 前缀差异）才允许替换；不一致或 `resolve` 非零则报 `install-app: ` 并 `exit 1`。
-   - `mv -f "$tmp_desk/爱生活" "$desktop_entry"`（同目录普通文件单文件改名替换；只覆盖已预检确认可替换的目标）→ 清理 `$tmp_desk`。
+   - `run_or_fail "ditto app bundle" ditto ".build/LoveLife.app" "$tmp_stage/LoveLife.app"` → `run_or_fail "sign staged app" codesign --force --sign - "$tmp_stage/LoveLife.app"` → `run_or_fail "verify staged app" codesign --verify --strict "$tmp_stage/LoveLife.app"`。
+   - 若 `$installed_app` 已存在：`run_or_fail "move old app to backup" mv "$installed_app" "$backup_dir/LoveLife.app"`；随后 `run_or_fail "install new app" mv "$tmp_stage/LoveLife.app" "$installed_app"`（若 `mv` 失败，`run_or_fail` 会 exit 1 并交由下面 `trap` 在 `install_verified != 1` 时统一恢复备份，不在正常代码里重复写一套分散的恢复分支）。
+   - 对**最终安装路径**执行 `run_or_fail "verify installed app signature" codesign --verify --strict "$installed_app"`；**只有这条最终验证成功后**才立即把全局完成标志 **`install_verified=1`**（初值为 `0`，在步骤 2 初始化），随后用 `run_or_fail "clean backup dir" rm -rf "$backup_dir"` 与 `run_or_fail "clean staging dir" rm -rf "$tmp_stage"` 清理并把变量置空（清理后 `trap` 看到变量为空不会二次处理；若清理 `rm` 本身失败，`install_verified` 已是 `1` 不回滚已验证安装，`trap` 再兜底清理）。
+   - `trap`（脚本内 `EXIT` 触发 `cleanup_install()`；`HUP INT TERM` 由 `trap 'exit 1' HUP INT TERM` 转成 `exit 1`）执行顺序与纪律：
+     1. `cleanup_install()` 开头 `trap - EXIT`，**内部绝不调用 `fail`、`arg_fail`、`run_or_fail` 或任何会 `exit` 的函数**，首行捕获 `ci_rc=$?`、末尾以 `return "$ci_rc"` 原样回传原退出码（用 `return` 不用 `exit`，保留进入 trap 时的原始退出码：成功 0、失败 1/2，绝不被 trap 覆盖成 0）；清理命令的容错 `|| true` 仅允许在 trap 内使用。
+     2. **先回滚判断**：只要备份有效存在（`backup_dir` 非空且 `[ -d "$backup_dir/LoveLife.app" ]`）且 **`install_verified != 1`**（覆盖正常失败、最终签名失败与信号中断等所有未完成验证的情况）：若当前 `$installed_app` 存在，先把它 `mv` 到 `$tmp_stage/rollback-unverified.app` 移出安装位置（若 `$tmp_stage` 已不可用则安全 `rm -rf` 该未验证目标包，失败容忍不中断 trap）；随后把 `$backup_dir/LoveLife.app` `mv` 回 `$installed_app`（trap 内 `mv`/`rm` 容错不中断后续步骤，用 `ci_restored` 记录恢复是否成功）。
+     3. **再清理临时目录**：用非空变量 + `[ -d "$p" ]` + 目录名模式双重校验（`case "$p" in */.lovelife-stage.*|*/.lovelife-install.*)` 匹配 `mktemp` 随机尾缀，不写「以 `.lovelife-stage.` 结尾」）清理 `tmp_stage` 与 `tmp_desk`；**`backup_dir`（`*/.lovelife-backup.*` 模式匹配）只在 `install_verified = 1` 或备份已被移出恢复（`$backup_dir/LoveLife.app` 不再存在）时才删除**——若极端情况下恢复 `mv` 也失败，保留 `$backup_dir` 不删主人的最后一份好备份并向 stderr 打印 `install-app: backup retained at <path>`。最后清理编译残留 `.build/tools/.make-finder-alias.tmp.$$` 与 `work_tmp`（非空、非 `/` 且为目录才 `rm -rf`）。完整可照抄的 `cleanup_install()` shell 代码见计划 Step 4.3。
+5. **创建桌面目录并生成经典 Finder 替身**（安装签名已通过 `install_verified=1`，桌面步骤失败时只清理临时目录、保留已验证安装的新 App，不回滚 App 安装——桌面入口未替换前旧替身也保持不变）：
+   - 在 `mktemp` 桌面临时目录之前显式执行 `run_or_fail "mkdir desktop dir" mkdir -p "$desktop_dir"` 自动建目录（支持测试传入尚不存在的嵌套 `--desktop-dir`）。
+   - `tmp_desk` 用上述独立输出变量的 `mktemp -d "$desktop_dir/.lovelife-install.XXXXXX"` 包装创建。
+   - `run_or_fail "create finder alias" .build/tools/make-finder-alias create "$installed_app_phys" "$tmp_desk/爱生活"`（`run_or_fail` 重定向子命令 stdout，`create` 本身成功 stdout 也必须为空）。
+   - **自检**：`if ! resolved_path="$(.build/tools/make-finder-alias resolve "$tmp_desk/爱生活" 2>"$work_tmp/resolve.err")"; then` 打 `install-app: ` 首行并附日志后 `exit 1`（`resolve` 的 stdout 只被脚本捕获进变量，**绝不直接漏进安装脚本 stdout**）；比较 `(cd "$resolved_path" && pwd -P)` 与 `installed_app_phys="$(cd "$installed_app" && pwd -P)"` **完全一致**才允许替换；不一致报 `install-app: ` 并 `exit 1`。
+   - `run_or_fail "install desktop alias" mv -f "$tmp_desk/爱生活" "$desktop_entry"`（同目录普通文件单文件改名替换；只覆盖已预检确认可替换的目标）→ `run_or_fail "clean desktop temp" rm -rf "$tmp_desk"` 并置空 `tmp_desk=""`。
    - 脚本**不**在替身或环境里写入任何 `LOVELIFE_DATA_DIR`、不自动 `open` App（安装只放置入口）。
 
 ### 5.4 内嵌 C 经典替身工具规格（`create` / `resolve` / `is-alias`）
@@ -362,13 +365,13 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 - **资源句柄与错误检查硬规则（审查员实测踩坑）**：
   - 声明写 **`ResFileRefNum refNum = 0;`**——现代 SDK 中 `ResFileRefNum` 是 `FSIORefNum`（32 位 `int`），**严禁用 `SInt16` 类型**（`FSOpenResourceFile` 通过指针写 32 位值会踩坏栈内存；资源引用号**严禁使用 `SInt16`**，审查员实测用 16 位类型声明当场 `Bus error: 10`、exit 138）。
   - `UseResFile(refNum)` 与 `AddResource(...)` 返回类型是 **`void`**（没有返回值可赋给 `st`），调用后**立即检查 `ResError()`**：`if (ResError() != noErr)` 视为失败并走失败清理。
-  - `CloseResFile(refNum)` 在 `AddResource` 的 `ResError()` 检查**之后**调用；`CloseResFile` 之后文件已关闭，不再对该文件句柄调用 `ResError()` 做失败判定。
+  - 用 `Boolean resFileOpen = false;` 跟踪打开状态：`FSOpenResourceFile` 成功后置 `true`。成功路径在 `AddResource` 的 `ResError()` 检查通过**之后**调用 `CloseResFile(refNum)` 并置 `resFileOpen = false`；`CloseResFile` 之后文件已关闭，不再对该文件句柄调用 `ResError()` 做失败判定。**失败清理路径若 `resFileOpen` 仍为真，先在 `CloseResFile` 前读取记录 `ResError()` 判断错误，再调用 `CloseResFile(refNum)` 并置 `resFileOpen = false`**，随后才执行 `DisposeHandle`/释放引用并清理残缺文件，保证资源叉已打开时不漏关、不重复关。
   - `aliasH` 所有权：`AddResource((Handle)aliasH, 'alis', 0, NULL)` 成功后资源句柄归资源文件管理，把本地 `aliasH = NULL`（或置标志）避免重复释放；若在 `AddResource` 之前或 `AddResource` 失败时退出，在统一失败清理处对仍非空的 `aliasH` 调 `DisposeHandle((Handle)aliasH)`，并 `CFRelease` 已创建的 `CFString`、释放已 `malloc` 的缓冲区，同时尽力清理未完整生成的目标新文件（仅限本次 `create` 刚新建的那个路径）。
 - 子命令 `create <targetAppPath> <newAliasPath>`（`<newAliasPath>` 必须尚不存在）：
   1. 拆出父目录与文件名，`FSPathMakeRef` 得 `targetRef` 与 `parentRef`；`FSNewAliasMinimal(&targetRef, &aliasH)`。
   2. `CFStringCreateWithCString` UTF-8 → `UniChar`；`FSGetResourceForkName(&rStr)` 得 `HFSUniStr255`；`FSCreateResourceFile(&parentRef, uCount, uBuf, 0, NULL, rStr.length, rStr.unicode, &newRef, NULL)` 创建带资源叉的新文件（`dupFNErr` 报错退出）。
   3. `FSGetCatalogInfo` 读 `FSCatalogInfo`，`FInfo fi; memset(&fi,0,sizeof(fi)); fi.fdType='alis'; fi.fdCreator='MACS'; fi.fdFlags=0x8000; memcpy(info.finderInfo,&fi,sizeof(FInfo));` 后 `FSSetCatalogInfo`（**必须用 `FInfo` 结构体内存布局写字段**，不能手按字节写 `finderInfo[8]`）。
-  4. `FSOpenResourceFile(&newRef, rStr.length, rStr.unicode, fsRdWrPerm, &refNum)`（**必须传 `rStr` 资源叉名，传 NULL 会写进数据叉**）→ `UseResFile` + `ResError()` → `AddResource` + `ResError()` → 成功后置 `aliasH=NULL` → `CloseResFile` → 释放 `cfName`/`uBuf`。
+  4. `FSOpenResourceFile(&newRef, rStr.length, rStr.unicode, fsRdWrPerm, &refNum)`（**必须传 `rStr` 资源叉名，传 NULL 会写进数据叉**；成功后置 `resFileOpen=true`）→ `UseResFile` + `ResError()` → `AddResource` + `ResError()` → 成功后置 `aliasH=NULL` → `CloseResFile` 并置 `resFileOpen=false` → 释放 `cfName`/`uBuf`；失败清理分支按上面 `resFileOpen` 规则先关资源叉再释放句柄/内存并删残缺文件。
   5. 全部成功 **`stdout` 为空、exit `0`**；任一步失败 stderr 输出 `make-finder-alias: ...` 并 **exit `1`**。
 - 子命令 `resolve <aliasPath>`：
   1. `FSPathMakeRef` 成功后调 `FSResolveAliasFile(&ref, false, &isDir, &wasAliased)`——**第二个参数 `bMount` 必须为 `false`**（禁止触发挂载离线/网络卷或弹挂载窗口，保证纯本地解析），`isDir` 类型为 `Boolean`、`wasAliased` 为 `Boolean`。
@@ -394,7 +397,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 
 ### 6.1 自动测试的硬边界
 
-- `Scripts/check.d/80-desktop-icon-launcher.sh` 内所有安装目录与桌面目录都用 `mktemp -d` 下的沙箱路径并通过 `--dest-dir`、`--desktop-dir` **显式传给每一次 `install-app.sh` 调用**；绝不省略这两个参数去实跑默认路径。测试**严禁**安装到真实 `/Applications` 或写真实 `~/Desktop`（也不写它们下面的测试文件），绝不触碰真实默认日常库 `~/Library/Application Support/LoveLife/`。可以执行 `Scripts/build-app.sh` 写仓库内 `.build/`。
+- `Scripts/check.d/80-desktop-icon-launcher.sh` 内所有安装目录与桌面目录都用 `mktemp -d` 下的沙箱路径并通过 `--dest-dir`、`--desktop-dir` **显式传给每一次 `install-app.sh` 调用**；测试 3 的畸形负例也把安全沙箱双参数写在前面、畸形 token 放在后面，并统一带 `HOME="$scratch/fake-home"` 环境前缀与 `$scratch` 工作目录执行；绝不省略这两个参数去实跑默认路径。测试**严禁**安装到真实 `/Applications` 或写真实 `~/Desktop`（也不写它们下面的测试文件），绝不触碰真实默认日常库 `~/Library/Application Support/LoveLife/`。可以执行 `Scripts/build-app.sh` 写仓库内 `.build/`。
 - `open` 启动测试（`test_desktop_launcher_open_isolated_data_dir`）必须显式执行：
   `open -n --env LOVELIFE_DATA_DIR="$iso_data" <沙箱桌面替身路径>`
   依据 §2.4 实测：`--env` 强制覆盖外部 shell 的 `LOVELIFE_DATA_DIR`，`-n` 强制启动独立新实例（避免复用已在运行的默认库实例导致环境变量被忽略）；测试在隔离目录确认 `LoveLife.sqlite` 由新实例建立、`PRAGMA user_version` 为 `2`，并用 `$cli`（显式带该隔离 `LOVELIFE_DATA_DIR`）写入/读取一条虚构任务验证跨进程一致。
@@ -412,7 +415,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 | --- | --- | --- |
 | 1 | `test_master_icon_source` | 主源图存在、1024×1024 PNG、非空；`swiftc` 把脚本编译到沙箱后：用 `--verify` 断言主源图与默认重生成图的**解码 RGBA 像素完全一致**（不比压缩 PNG 文件字节哈希）；用 `--stats` 断言四角 alpha=0、`squircle_fill_ratio` 在 `0.92`–`0.98`（`opaque_ratio` 在 `0.58`–`0.65`）、`teal_ratio` ≥ `0.35`、`pure_blue_ratio` < `0.05`、`gold_ratio` < `0.16`；再用 `--concept a`、`--concept b` 各生成一张临时图断言 `gold_ratio` < `0.03`（且 `teal_ratio` ≥ `0.70`）；源码函数名门禁仅限 `grep -Ei 'func [a-z0-9_]*heart'`（命中则 fail，不 grep 注释、不强求源码 HEX 字面量）；`--concept a/b/c` 均成功产出对应 PNG，`--concept d` exit `2` 且 `[ ! -e <out> ]`（`AC18-01`） |
 | 2 | `test_build_app_icon_bundle_and_signature` | `build-app.sh` 全新清理重建产物：`CFBundleIconFile` = `AppIcon`；§1.4 全部 **9 个既有键**精确等于表值；`LSEnvironment` 不存在；`Resources/AppIcon.icns` 非空、头 4 字节 `icns`、`sips` format 为 `icns`、`iconutil` 反解 10 个标准尺寸齐全且抽查 16 与 1024 像素；`codesign --verify --strict` 通过（`AC18-01`、`AC18-02`） |
-| 3 | `test_install_help_and_invalid_args` | `--help`/`-h` exit 0 且 stdout 含 `--dest-dir`、`--desktop-dir`；相对路径、空串、`/`、含 LF 路径、含 CR（`\r`）路径、含 TAB 路径、未知参数、缺值、裸位置参数均 exit `2`、stdout 0 字节、stderr 恰 1 行以 `install-app: ` 开头，且沙箱内未创建任何目标目录；本函数只调用 `install-app.sh`（`--help` 与参数错误路径在安装脚本内前置返回，不需替身工具）（`AC18-05`） |
+| 3 | `test_install_help_and_invalid_args` | `--help`/`-h` exit 0 且 stdout 含 `--dest-dir`、`--desktop-dir`；相对路径、空串、`/`、含 LF/CR（`\r`）/TAB 沙箱内路径、尾部未知参数、尾部重复 flag 缺值、尾部裸位置参数均 exit `2`、stdout 0 字节、stderr 恰 1 行以 `install-app: ` 开头；每个调用先给安全沙箱双目录参数、畸形 token 放最后，并加 `HOME="$scratch/fake-home"` 环境前缀且在 `$scratch` 工作目录运行（解析器若有 bug 忽略畸形参数也只会落进沙箱），断言 fake HOME 默认目录与仓库相对测试路径未被创建；本函数只调用 `install-app.sh`（`AC18-05`） |
 | 4 | `test_install_to_override_dirs_idempotent` | 用**尚不存在的嵌套** `dest` 与 `desk`（如 `$scratch` 下带空格的 `dest parent/apps` 与 `desktop parent/new desk`，测试脚本不预建它们）验证自动创建；第 1 次安装后 `$desk` 自动建好、stdout 恰 2 行物理路径；安装后 `.app` 9 键 + 图标 + 无 `LSEnvironment` + 严格签名；桌面 `爱生活` 非符号链接、`make-finder-alias resolve` 解析物理路径精确等于安装目标（工具由本测试函数第 1 次调用 `install-app.sh` 生成，自给自足）；随后往 `$desk` 放入 `keep.txt` 与 `keep folder/note.txt` 再跑第 2 次验证幂等、用户文件字节不变、两目录均无 `.lovelife-*` 临时/备份残留（`AC18-03`、`AC18-04`、`AC18-05`） |
 | 5 | `test_install_collision_protection` | 只通过调用 `install-app.sh` 间接触发工具编译与安装，不依赖其他测试是否跑过；同名普通非替身文件、目录、符号链接及目标父目录为普通文件时均 exit `1`（非零且脚本统一为 1）、stdout 0 字节、stderr **首行**以 `install-app: ` 开头；原对象字节/类型不变、目标 `$dest/LoveLife.app` 未生成（冲突预检在 `build-app.sh` 前）；正例：本函数先在沙箱安装一次生成真替身，再把目标 App 移走来制造**悬空旧替身**，重跑安装期望 **exit 0 成功替换悬空替身**，新替身经 `resolve` 精确指向本次安装目标（`AC18-05`） |
 | 6 | `test_desktop_launcher_open_isolated_data_dir` | 函数内自行拼路径并自己调用一次 `install-app.sh` 装到本函数专属沙箱目录（不依赖测试 4 全局变量或安装状态），不假定执行顺序；以 `open -n --env LOVELIFE_DATA_DIR="$iso_data" <沙箱替身>` 启动独立实例，确认临时库从无到有、`user_version=2`、`tasks` 表存在、精确 `comm` 路径进程在运行；`$cli` 同隔离库新增并读回虚构任务；按「TERM 8s → KILL 5s → 确认退出」策略清理并确认无残留进程后检查库在 `$scratch` 内（`AC18-04`、`AC18-06`） |
