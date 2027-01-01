@@ -45,12 +45,12 @@ Scripts/install-app.sh
 
 ### 桌面图标与安装的自动测试
 
-- `Scripts/check.sh` 会自动运行 `Scripts/check.d/80-desktop-icon-launcher.sh`。
+- `Scripts/check.sh` 会构建并测试后自动运行全部 `Scripts/check.d/*.sh` 子脚本（含本工单的 `80-desktop-icon-launcher.sh` 与删除功能的 `85-task-delete.sh`）。合并含任务删除的主线后 `swift test` 当前为 62 项测试。
 - 若要单独运行该子脚本，先执行 `swift build`（确保 `lovelife` 已构建），再执行：
   ```sh
   sh Scripts/check.d/80-desktop-icon-launcher.sh "$(swift build --show-bin-path)/lovelife"
   ```
-- 该测试只在系统临时沙箱目录下调用 `install-app.sh`（显式传 `--dest-dir`、`--desktop-dir` 并加 `HOME` 沙箱兜底），隔离启动一律用 `open -n --env LOVELIFE_DATA_DIR=<临时目录>`，**不会**安装到真实 `/Applications`、**不会**写真实桌面或默认日常库。运行期间会短暂激活测试桌面窗口并可能短暂抢占焦点，测试结束会自动退出测试进程并清理沙箱。
+- 该测试只在系统临时沙箱目录下调用 `install-app.sh`（显式传 `--dest-dir`、`--desktop-dir` 并加 `HOME` 沙箱兜底），隔离启动一律用 `open -n --env LOVELIFE_DATA_DIR=<临时目录>`，**不会**安装到真实 `/Applications`、**不会**写真实桌面或默认日常库。运行期间会短暂激活测试桌面窗口并可能短暂抢占焦点，测试结束会自动退出测试进程并清理沙箱。安装脚本只覆盖确认属于 `local.lovelife.desktop` 的既有 `LoveLife.app`，对同名普通目录、文件、链接或非 LoveLife 应用拒绝覆盖；`build-app.sh` 会先校验源图标为 1024×1024 带 alpha 的普通 PNG 再开始编译打包。
 
 ## 桌面人工复核入口
 

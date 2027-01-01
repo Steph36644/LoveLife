@@ -3,6 +3,24 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+src_icon="Assets/Icon/AppIcon-1024.png"
+icon_msg="Assets/Icon/AppIcon-1024.png must be a regular non-symlink 1024x1024 PNG with alpha"
+if [ ! -f "$src_icon" ] || [ -L "$src_icon" ]; then
+    echo "build-app: $icon_msg" >&2
+    exit 1
+fi
+if ! icon_info="$(sips -g pixelWidth -g pixelHeight -g hasAlpha "$src_icon" 2>/dev/null)"; then
+    echo "build-app: $icon_msg" >&2
+    exit 1
+fi
+icon_w="$(printf '%s\n' "$icon_info" | awk '$1 == "pixelWidth:" { print $2 }')"
+icon_h="$(printf '%s\n' "$icon_info" | awk '$1 == "pixelHeight:" { print $2 }')"
+icon_a="$(printf '%s\n' "$icon_info" | awk '$1 == "hasAlpha:" { print $2 }')"
+if [ "$icon_w" != "1024" ] || [ "$icon_h" != "1024" ] || [ "$icon_a" != "yes" ]; then
+    echo "build-app: $icon_msg" >&2
+    exit 1
+fi
+
 swift build --product LoveLifeDesktop
 app=.build/LoveLife.app
 [ "$app" = ".build/LoveLife.app" ]
@@ -28,7 +46,6 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-src_icon="Assets/Icon/AppIcon-1024.png"
 icon_dir=".build/icon-build"
 iconset="$icon_dir/AppIcon.iconset"
 [ "$iconset" = ".build/icon-build/AppIcon.iconset" ]

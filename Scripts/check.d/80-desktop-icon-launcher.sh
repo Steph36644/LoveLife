@@ -214,6 +214,42 @@ test_build_app_icon_bundle_and_signature() {
     sh Scripts/build-app.sh >/dev/null 2>"$scratch/build2.err" || fail "second build-app failed"
     [ ! -e "$stale" ] || fail "build-app.sh did not clean stale files before rebuilding bundle"
     codesign --verify --strict "$app" >/dev/null 2>&1 || fail "codesign verify failed on clean rebuild"
+
+    # Early source icon contract: must reject before swift build and leave no .build app behind
+    make_source_fixture_repo() {
+        mfs_repo="$1"
+        mkdir -p "$mfs_repo/Scripts" "$mfs_repo/Assets/Icon"
+        cp Scripts/build-app.sh "$mfs_repo/Scripts/build-app.sh"
+    }
+    for mode in small noalpha missing symlink; do
+        repo_s="$scratch/build-src-$mode"
+        make_source_fixture_repo "$repo_s"
+        dest_icon="$repo_s/Assets/Icon/AppIcon-1024.png"
+        case "$mode" in
+            small)
+                sips -s format png -z 512 512 Assets/Icon/AppIcon-1024.png --out "$dest_icon" >/dev/null 2>&1
+                ;;
+            noalpha)
+                sips -s format jpeg Assets/Icon/AppIcon-1024.png --out "$repo_s/tmp.jpg" >/dev/null 2>&1
+                sips -s format png "$repo_s/tmp.jpg" --out "$dest_icon" >/dev/null 2>&1
+                rm -f "$repo_s/tmp.jpg"
+                ;;
+            missing)
+                ;;
+            symlink)
+                cp Assets/Icon/AppIcon-1024.png "$repo_s/real-icon.png"
+                ln -s "$repo_s/real-icon.png" "$dest_icon"
+                ;;
+        esac
+        b_rc=0
+        ( cd "$repo_s" && sh Scripts/build-app.sh ) >"$scratch/bs-$mode.out" 2>"$scratch/bs-$mode.err" || b_rc=$?
+        [ "$b_rc" -ne 0 ] || fail "build-app with bad source icon ($mode) unexpectedly succeeded"
+        grep -q 'build-app: Assets/Icon/AppIcon-1024.png' "$scratch/bs-$mode.err" || {
+            tail -n 5 "$scratch/bs-$mode.err" >&2
+            fail "build-app bad source ($mode) must emit clear build-app: error on stderr"
+        }
+        [ ! -e "$repo_s/.build" ] || fail "build-app bad source ($mode) ran build/created .build before validating source"
+    done
 }
 
 expect_arg_error() {
@@ -250,6 +286,9 @@ test_install_help_and_invalid_args() {
     expect_arg_error missing-dest-value --desktop-dir "$scratch/safe-desk" --dest-dir "$scratch/safe-d" --dest-dir
     expect_arg_error missing-desk-value --dest-dir "$scratch/safe-d" --desktop-dir "$scratch/safe-desk" --desktop-dir
     expect_arg_error positional --dest-dir "$scratch/safe-d" --desktop-dir "$scratch/safe-desk" /some/positional
+    expect_arg_error dest-dotdot --desktop-dir "$scratch/safe-desk" --dest-dir "$scratch/parent/../escape"
+    expect_arg_error desk-dotdot --dest-dir "$scratch/safe-d" --desktop-dir "$scratch/parent/../desk-escape"
+    expect_arg_error dest-doubleslash --desktop-dir "$scratch/safe-desk" --dest-dir "//double-slash-dir"
 
     [ ! -e "$scratch/fake-home/Desktop" ] || fail "fake-home Desktop must not be created"
     [ ! -e "$scratch/fake-home/Applications" ] || fail "fake-home Applications must not be created"
@@ -365,6 +404,97 @@ test_install_collision_protection() {
     d_resolved="$("$d_tool" resolve "$d_desk/爱生活" 2>"$scratch/d-resolve.err")" || fail "resolve failed on replaced dangling alias"
     [ "$(cd "$d_resolved" && pwd -P)" = "$(cd "$d_dest/LoveLife.app" && pwd -P)" ] || fail "dangling alias not replaced to new install path"
     codesign --verify --strict "$d_dest/LoveLife.app" >/dev/null 2>&1 || fail "reinstalled app codesign invalid"
+
+    # Install target identity protection: refuse non-LoveLife dir / regular file / symlink / foreign bundle id
+    idesk="$scratch/id-desk"
+    mkdir -p "$idesk"
+
+    id1="$scratch/id-nonlove"
+    mkdir -p "$id1/LoveLife.app/user-subdir"
+    printf 'precious-content' > "$id1/LoveLife.app/user-subdir/precious.txt"
+    assert_runtime_fail dest-nonelove-dir --dest-dir "$id1" --desktop-dir "$idesk"
+    [ "$(cat "$id1/LoveLife.app/user-subdir/precious.txt")" = "precious-content" ] || fail "non-LoveLife precious.txt was modified or deleted"
+    [ "$(ls -A "$id1")" = "LoveLife.app" ] || fail "non-LoveLife dir case left temp/backup dirs or replaced target"
+
+    id2="$scratch/id-regfile"
+    mkdir -p "$id2"
+    printf 'REG-APP-KEEP' > "$id2/LoveLife.app"
+    assert_runtime_fail dest-app-regular-file --dest-dir "$id2" --desktop-dir "$idesk"
+    [ "$(cat "$id2/LoveLife.app")" = "REG-APP-KEEP" ] || fail "regular file at LoveLife.app was modified"
+    [ "$(ls -A "$id2")" = "LoveLife.app" ] || fail "regular file target case left temp/backup dirs"
+
+    id3="$scratch/id-symlink"
+    mkdir -p "$id3"
+    ln -s "$scratch/some-dir-for-id3" "$id3/LoveLife.app"
+    assert_runtime_fail dest-app-symlink --dest-dir "$id3" --desktop-dir "$idesk"
+    [ -L "$id3/LoveLife.app" ] || fail "symlink at LoveLife.app was replaced"
+    [ "$(readlink "$id3/LoveLife.app")" = "$scratch/some-dir-for-id3" ] || fail "symlink target changed"
+
+    id4="$scratch/id-other-bid"
+    mkdir -p "$id4/LoveLife.app/Contents"
+    cp .build/LoveLife.app/Contents/Info.plist "$id4/LoveLife.app/Contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string com.example.other "$id4/LoveLife.app/Contents/Info.plist"
+    printf 'other-app-data' > "$id4/LoveLife.app/precious.txt"
+    assert_runtime_fail dest-other-bundle-id --dest-dir "$id4" --desktop-dir "$idesk"
+    [ "$(cat "$id4/LoveLife.app/precious.txt")" = "other-app-data" ] || fail "foreign bundle .app data was modified"
+    [ "$(ls -A "$id4")" = "LoveLife.app" ] || fail "foreign bundle id case left temp/backup dirs"
+
+    # Normal existing LoveLife.app still upgrades idempotently (also covered by test 4)
+    assert_ok_upgrade_dir="$scratch/id-valid-old"
+    mkdir -p "$assert_ok_upgrade_dir"
+    HOME="$scratch/fake-home" sh Scripts/install-app.sh --dest-dir "$assert_ok_upgrade_dir" --desktop-dir "$idesk" >/dev/null 2>"$scratch/valid-upg1.err" || fail "initial valid install failed"
+    HOME="$scratch/fake-home" sh Scripts/install-app.sh --dest-dir "$assert_ok_upgrade_dir" --desktop-dir "$idesk" >/dev/null 2>"$scratch/valid-upg2.err" || fail "valid LoveLife.app upgrade failed"
+    codesign --verify --strict "$assert_ok_upgrade_dir/LoveLife.app" >/dev/null 2>&1 || fail "upgraded app signature invalid"
+
+    # C create must refuse an already-existing output path and leave it untouched
+    printf 'EXISTING-ALIAS-FILE' > "$scratch/existing-out-alias"
+    c_rc=0
+    "$d_tool" create "$assert_ok_upgrade_dir/LoveLife.app" "$scratch/existing-out-alias" >/dev/null 2>&1 || c_rc=$?
+    [ "$c_rc" -ne 0 ] || fail "C create must refuse pre-existing output path"
+    [ "$(cat "$scratch/existing-out-alias")" = "EXISTING-ALIAS-FILE" ] || fail "C create modified pre-existing output file"
+
+    # Final codesign --verify failure on installed path must trigger full rollback of old bundle
+    rb_dest="$scratch/rollback dest"
+    rb_desk="$scratch/rollback desk"
+    HOME="$scratch/fake-home" sh Scripts/install-app.sh --dest-dir "$rb_dest" --desktop-dir "$rb_desk" >/dev/null 2>"$scratch/rb-init.err" || fail "initial install before rollback test failed"
+    rb_app="$rb_dest/LoveLife.app"
+    before_inode="$(stat -f '%i' "$rb_app")"
+    before_sum="$(shasum -a 256 "$rb_app/Contents/MacOS/LoveLifeDesktop" | awk '{print $1}')"
+
+    shim_dir="$scratch/fake-codesign-bin"
+    mkdir -p "$shim_dir"
+    cat > "$shim_dir/codesign" <<'SHIM'
+#!/bin/sh
+is_verify=0
+last=""
+for a in "$@"; do
+    case "$a" in
+        --verify|verify) is_verify=1 ;;
+    esac
+    last="$a"
+done
+if [ "$is_verify" -eq 1 ] && [ -n "${FAIL_TARGET:-}" ] && [ "$last" = "$FAIL_TARGET" ]; then
+    echo "simulated final codesign verify failure" >&2
+    exit 1
+fi
+exec /usr/bin/codesign "$@"
+SHIM
+    chmod +x "$shim_dir/codesign"
+
+    rb_rc=0
+    PATH="$shim_dir:$PATH" HOME="$scratch/fake-home" FAIL_TARGET="$rb_app" sh Scripts/install-app.sh --dest-dir "$rb_dest" --desktop-dir "$rb_desk" >"$scratch/rb.out" 2>"$scratch/rb.err" || rb_rc=$?
+    [ "$rb_rc" -eq 1 ] || fail "expected exit 1 on simulated final codesign failure, got $rb_rc"
+    [ ! -s "$scratch/rb.out" ] || fail "rollback run stdout must be empty"
+    [ -s "$scratch/rb.err" ] || fail "rollback run stderr must be non-empty"
+    IFS= read -r rb_first < "$scratch/rb.err"
+    case "$rb_first" in
+        "install-app: "*) ;;
+        *) fail "rollback stderr first line must start with install-app: (got $rb_first)" ;;
+    esac
+    /usr/bin/codesign --verify --strict "$rb_app" >/dev/null 2>&1 || fail "restored old app failed codesign verify"
+    [ "$(stat -f '%i' "$rb_app")" = "$before_inode" ] || fail "restored app inode differs: old bundle was not restored"
+    [ "$(shasum -a 256 "$rb_app/Contents/MacOS/LoveLifeDesktop" | awk '{print $1}')" = "$before_sum" ] || fail "restored app binary hash differs"
+    [ "$(ls -A "$rb_dest")" = "LoveLife.app" ] || fail "rollback left staging/backup leftovers in install parent"
 }
 
 test_desktop_launcher_open_isolated_data_dir() {
@@ -393,6 +523,8 @@ test_desktop_launcher_open_isolated_data_dir() {
         fail "open -n --env on sandbox alias failed"
     }
 
+    v1=""
+    v2=""
     n=0
     while [ "$n" -lt 60 ]; do
         if [ -f "$iso_data/LoveLife.sqlite" ]; then
@@ -405,6 +537,9 @@ test_desktop_launcher_open_isolated_data_dir() {
         sleep 0.5
         n=$((n + 1))
     done
+    if [ "${v1:-}" != "2" ] || [ "${v2:-}" != "1" ]; then
+        fail "isolated db schema/user_version not ready after timeout (user_version=$v1 tasks_tables=$v2)"
+    fi
     [ -f "$iso_data/LoveLife.sqlite" ] || fail "isolated sqlite was not created by launched app"
 
     t6_pids="$(app_pids_for_bin "$open_test_app_bin")"

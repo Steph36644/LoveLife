@@ -185,31 +185,31 @@ terminate_test_app() {
 }
 
 force_cleanup() {
-    # 仅 EXIT trap 调用：绝不调用 fail 或 exit，不覆盖原退出码；此处允许 || true 处理 ESRCH 竞态与清理容错
     trap - EXIT
     fc_check=""
-    if [ -n "${open_test_app_bin:-}" ]; then
-        fc_pids="$(app_pids_for_bin "$open_test_app_bin" || true)"
-        for p in $fc_pids; do
-            kill "$p" 2>/dev/null || true
-        done
-        sleep 1
-        fc_left="$(app_pids_for_bin "$open_test_app_bin" || true)"
-        for p in $fc_left; do
-            kill -KILL "$p" 2>/dev/null || true
-        done
-        fc_n=0
-        while [ "$fc_n" -lt 20 ]; do
-            fc_check="$(app_pids_for_bin "$open_test_app_bin" || true)"
-            [ -z "$fc_check" ] && break
-            sleep 0.25
-            fc_n=$((fc_n + 1))
-        done
-        fc_check="$(app_pids_for_bin "$open_test_app_bin" || true)"
-    fi
-    # 只有确认进程列表已空才删沙箱目录；否则保留 $scratch 交给系统后续清理，不删仍存活进程的库目录
+    case "${open_test_app_bin:-}" in
+        "$scratch"/*)
+            fc_pids="$(app_pids_for_bin "$open_test_app_bin")"
+            for p in $fc_pids; do
+                try_quiet kill "$p"
+            done
+            sleep 1
+            fc_left="$(app_pids_for_bin "$open_test_app_bin")"
+            for p in $fc_left; do
+                try_quiet kill -KILL "$p"
+            done
+            fc_n=0
+            while [ "$fc_n" -lt 20 ]; do
+                fc_check="$(app_pids_for_bin "$open_test_app_bin")"
+                [ -z "$fc_check" ] && break
+                sleep 0.25
+                fc_n=$((fc_n + 1))
+            done
+            fc_check="$(app_pids_for_bin "$open_test_app_bin")"
+            ;;
+    esac
     if [ -z "$fc_check" ] && [ -n "${scratch:-}" ] && [ -d "$scratch" ]; then
-        rm -rf "$scratch" 2>/dev/null || true
+        try_quiet rm -rf "$scratch"
     fi
 }
 trap force_cleanup EXIT
@@ -231,7 +231,7 @@ expect_arg_error() {
 >
 > `expect_arg_error` 自带 `HOME="$scratch/fake-home"` 环境前缀并把子 shell 工作目录切到 `$scratch` 后调用安装脚本；测试 3 所有 `--help`/`-h` 调用同样加 `HOME="$scratch/fake-home"` 前缀。
 >
-> `terminate_test_app`（正常步骤调用）完全不用 `|| true`：信号失败且进程仍存活会走 `fail`。只有 `force_cleanup`（EXIT trap 专用）内使用带注释的 `|| true` 处理信号/清理竞态，且 trap 不调用 `fail`/`exit`。正常路径由 `terminate_test_app` 确认全部退出后才删库目录。
+> `try_quiet` 约定：`try_quiet()`（`if "$@" >/dev/null 2>&1; then :; fi`）仅用于 EXIT trap 内的清理信号/删目录容错与清理动作，业务断言与正常步骤零放水、完全不用 `try_quiet` 或 `|| true`；整个 `Scripts/check.d/` 目录保持零 `|| true` 字面量。`force_cleanup` 内也不调用 `fail`/`exit`，且只有确认进程列表为空后才删 `$scratch`。正常路径由 `terminate_test_app`（不用 `try_quiet` 包断言）确认全部退出后才结束。
 
 调用顺序（函数名精确如下，禁止改名；每个调用前设 `CURRENT_CASE` 为对应函数名）：
 
@@ -323,6 +323,12 @@ expect_arg_error() {
         vda_p="$1"
         [ -n "$vda_p" ] || arg_fail "directory argument must not be empty"
         [ "$vda_p" != "/" ] || arg_fail "root directory is not allowed"
+        case "$vda_p" in
+            //*) arg_fail "directory argument must not start with double slash" ;;
+        esac
+        case "$vda_p/" in
+            */../*) arg_fail "directory argument must not contain .. path segments" ;;
+        esac
         case "$vda_p" in
             /*) ;;
             *) arg_fail "directory argument must be an absolute path" ;;
@@ -461,8 +467,8 @@ expect_arg_error() {
   - `docs/architecture.md`：在「持久化」小节补一段已实现桌面打包/启动事实（`CFBundleIconFile` + `AppIcon.icns`、Finder 替身指向安装路径、不注入 `LOVELIFE_DATA_DIR` 用默认库；不改 Core/CLI 表）。
   - `docs/roadmap.md`：补充 #18 交付状态、自动测试位置与人工验收/待主人拍板项的当前真实状态；**不改**表格 E、G 的 `GUI 待补验¹` 与脚注 ¹ 原有状态。
 - [x] **Step 7.4（确认绿与全量门禁）** 依次运行并记录（全部 exit 0）：
-  - `swift build`、`swift test`（现有 52 项全绿）、`Scripts/build-app.sh`
-  - `Scripts/check.sh`（含 `10`–`80` 全部子脚本，末尾输出预期成功行，无 `FAIL(`）
+  - `swift build`、`swift test`（合并 #20 后实测 62 项全绿）、`Scripts/build-app.sh`
+  - `Scripts/check.sh`（含 `10`–`85` 全部子脚本（含 `80` 与 `85-task-delete.sh`），末尾输出预期成功行，无 `FAIL(`）
   - `git diff --exit-code Package.swift` 与 `git diff --exit-code Sources/` 确认零改动。
 - [x] **Step 7.5（README 命令沙箱实跑验证）** 本步骤**只在 `mktemp` 沙箱参数下实跑**，严禁顺带写真实 `/Applications` 或真实 `~/Desktop`（真实安装需主人另行单独确认，见 Task 8）：
   - `iso_root="$(mktemp -d)"`；`sh Scripts/install-app.sh --dest-dir "$iso_root/apps" --desktop-dir "$iso_root/desk"` 期望 exit 0 两行路径正确。
@@ -475,7 +481,7 @@ expect_arg_error() {
 
 以下命令均已在 Worktree 根目录实跑并通过（exit 0）：
 - `swift build`：通过。
-- `swift test`：`Test run with 52 tests passed`（52 项全绿，与 `3c7444d` 基线一致）。
+- 初始 TDD 阶段（`3c7444d` 基线）`swift test` 为 52 项通过；本轮普通 `git merge origin/main` 同步含 #20 删除功能后实测 `Test run with 62 tests passed`（62 项全绿），`Scripts/check.sh` 执行 `10`–`85` 全部子脚本（含 `80` 与 `85-task-delete.sh`）全绿。
 - `Scripts/check.sh`：包含自动循环执行 `Scripts/check.d/80-desktop-icon-launcher.sh`（7 个测试函数全通过），末尾输出 `CLI JSON, persistence, integrity and exit codes passed.`。
 - `swift build --product LoveLifeDesktop` 与 `Scripts/build-app.sh`：均通过（输出 `.build/LoveLife.app`，`codesign --verify --strict` 通过）。
 - `git diff --check`：无输出通过；`! grep -R -F "|| true" Scripts/check.d`：通过（`Scripts/check.d` 下 0 处 `|| true`）。
@@ -521,10 +527,10 @@ TDD 各循环红→绿实测摘要（退出码均为 1 的红记录）：
 
 前置：屏幕未锁定、当前终端/宿主具屏幕录制权限。每张拍完用 ReadMediaFile 肉眼确认非全黑、构图清晰、无主人真实私人文件名或任务标题入镜。截图内任务数据一律用隔离库 `$SHOT_DATA_DIR` 里的**虚构数据**。
 
-沙箱 UAT 截图 3 张（文件名固定，全部存仓库外截图目录 `$SHOT_DIR` 并在 PR 正文列出绝对路径供协调者上传附件；Markdown 文档内只写变量不写本机绝对路径）：
+沙箱 UAT 截图清单（存仓库外截图目录 `$SHOT_DIR`；Markdown 文档内只写变量不写本机绝对路径。本轮实附 `02`、`03` 两张，`01` 因锁屏未拍）：
 
-- [x] `01-finder-icon-and-alias.png`：用 `open` 在访达打开只含沙箱安装 `LoveLife.app` 与 `爱生活` 替身的干净沙箱目录（可用同一个沙箱目录作为 `--dest-dir` 与 `--desktop-dir` 让两项同框），显示主人 Figma 正式图标已在 `.app` 与 Finder 替身上生效（已换入正式图标后重拍验证）（若 Finder 未即时刷新缓存，用 `touch` 或 `lsregister` 刷新并如实记录）。拍完关闭该沙箱 Finder 测试窗口。
-- [x] `02-dock-or-app-icon.png`：隔离库启动沙箱 `.app` 时包含 Dock 图标或应用图标展示的清晰截图（只截必要区域，避免带入主人无关私人窗口内容），显示图标在 Dock 生效。
+- [ ] `01-finder-icon-and-alias.png`（计划中的 Finder 图标视图实时大图截图）：未拍成并保持未勾选——截图时系统因 5 分钟空闲已自动锁屏（`CGSSessionScreenIsLocked=1`，需主人触控 ID/密码解锁）；按协调者指令不绕过锁屏、不干等，旧列表图（`01`）也已从截图目录删除不予引用。解锁后可补拍。
+- [x] `02-dock-or-app-icon.png`：NSWorkspace 实测解析的图标展示图（非 Dock 实时截屏，与实测记录一致）
 - [x] `03-installed-window.png`：经沙箱 `爱生活` 替身用 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离库>` 拉起的爱生活主窗口截图（隔离库数据，只含虚构或空态内容，证明替身启动窗口正常且无终端窗口）。
 
 截图绝对路径清单写进 PR「界面实际效果」交协调者 Siri 查验后附到事项/PR（图片本身绝不 `git add` 入库）。
@@ -536,7 +542,7 @@ TDD 各循环红→绿实测摘要（退出码均为 1 的红记录）：
   - 标题固定：`LL #18｜桌面一键启动图标与应用图标设计`；正文按 `.github/pull_request_template.md`，**单独一行** `Closes #18`。
   - `## 变更`：9 个白名单文件改动摘要、非美术范围说明（图标美术为主人在 Figma 绘制的正式图标（960×960 原稿重采样至 1024×1024）已接入 `Assets/Icon/AppIcon-1024.png`）、经典 Finder 替身与 `/Applications` 默认位置选择理由（附 AppleScript 挂起、`bookmarkData` 文本编辑器打开等实测对比，`open`/LaunchServices 已验证与物理双击已验证分开陈述）。
   - `## 验收与测试`：逐项对照 Issue #18 验收清单与 `AC18-01`–`AC18-06` 如实标注（含主人拍板的验收第 3 条口径选项 1 或 2），粘贴 `swift build`、`swift test`、`Scripts/build-app.sh`、`Scripts/check.sh`（`80` 的 7 个测试函数全绿）与 README 沙箱实跑结果；验收第 3 条若主人未拍板则该项保持未勾选并明确写原因。
-  - `## 界面实际效果`：列出上面 5 张真实截图（脱敏、隔离库虚构数据）与存放位置/已附说明，标明每张是真实桌面还是沙箱路径、是物理双击还是 `open -n --env` 启动；示意图不冒充实测图。
+  - `## 界面实际效果`：本轮实附 **2 张干净截图**（`02` NSWorkspace 图标解析展示图、`03` 隔离库启动窗口实拍）的绝对路径与来源说明，并明确注明第 3 张计划的 Finder 图标视图实时大图（`01`）因屏幕自动锁屏未拍、未引用旧列表图；如实区分展示图与实拍、`open -n --env` 启动与物理双击，示意图不冒充实测图。
   - `## 文档偏差说明`（正文新增该小节）：写明取消程序绘制脚本与 `--concept` 接口改纯资产输入槽、主源图早期管线调试后已替换为主人 Figma 正式图标（960×960 原稿重采样至 1024×1024），后续更新同名覆盖即重打包换图；安装脚本参数、替身与测试安全契约不变。
   - `## 风险`：ad-hoc 本机签名无分发公证、Carbon API deprecated 但当前系统导出且已实测、`is-alias` 处理悬空替身、`open` 隔离启动必须 `-n --env`、Core 无删除任务接口故默认库写入按主人拍板选项执行、非 admin `/Applications` 不可写时提示 `--dest-dir "$HOME/Applications"`、测试桌面会短暂激活窗口抢焦点。
 - [x] 核对 PR 存在且远端提交哈希与本地门禁通过提交一致（GitHub 报告 `MERGEABLE` / `CLEAN`；主线在开工后合入了 #20 至 `cafe32b`，按指令未擅自 rebase 或合并主线，由 Siri 协调合并先后）；工单 `In Review` 标签流转与集中代码审阅交协调者 Siri 处理。
@@ -547,3 +553,26 @@ TDD 各循环红→绿实测摘要（退出码均为 1 的红记录）：
 - 收到协调者正式图标交付通知后，执行逐字节 `cp` 将 1024×1024 正式图标复制到 `Assets/Icon/AppIcon-1024.png`，源与目标 SHA-256 均为 `a6f88cc9b3c216b95c4a98c8a86f4bf70f306bad7942b846d7b43b41ddbe52fd`（`cmp` 完全一致），尺寸 1024×1024、`hasAlpha=yes`，未做任何二次加工。
 - 测试 1 因本已只断言资产尺寸/alpha 与 iconset/icns 格式而无需改动；测试 7 的 README 断言按新图标状态改为要求含 `Figma` 且不含「临时占位」描述。`README.md`、`docs/architecture.md`、`docs/roadmap.md` 及两份文档的当前图标表述已同步更新为正式 Figma 图标。
 - 随后重新运行 `Scripts/build-app.sh`、全量门禁与全新沙箱路径下的安装/替身/隔离库 UAT 与截图（覆盖到原截图输出目录的同名交付截图，不含旧占位图截图）。
+
+## 代码审阅返修与主线同步记录（2027-01-01）
+
+### 本轮新增红→绿证据（严格先写测试见红再改实现）
+
+1. **源图标早期校验（`build-app.sh`）**：先在 `test_build_app_icon_bundle_and_signature` 内加入 4 个沙箱夹具用例（把脚本复制到 `$scratch/build-src-<mode>/Scripts/` 并配 512×512、无 alpha、`hasAlpha=no`、缺失、符号链接源图，断言非零退出、stderr 含 `build-app: Assets/Icon/AppIcon-1024.png` 且 `.build` 未生成）。未改实现前实测红：脚本先跑 `swift build` 报 `Could not find Package.swift`，触发 `FAIL(test_build_app_icon_bundle_and_signature): build-app bad source (small) must emit clear build-app: error on stderr`（exit 1）。随后在 `build-app.sh` 的 `swift build` 前加入普通非链接文件 + `sips` 尺寸/alpha 早期校验（失败 `build-app: ...` exit 1），全部转绿。
+2. **安装目标身份保护 Blocker（`install-app.sh`）**：先在 `test_install_collision_protection` 内加入 4 个安装目标负例（`$installed_app` 为含 `user-subdir/precious.txt` 的非 LoveLife 普通目录、普通文件、符号链接、`CFBundleIdentifier=com.example.other` 的目录），复用 `assert_runtime_fail`（期望 exit `1`、stdout 空、stderr 首行 `install-app: `）并断言原文件字节不动、无 `.lovelife-*` 残留。未改实现前实测红：`FAIL(test_install_collision_protection): dest-nonelove-dir: expected exit 1, got 0`（复现审查员所述会覆盖并删除同名目录数据的 Blocker）。随后加入目标身份预检（链接/非目录拒绝；目录须可读 `Info.plist` 且 `CFBundleIdentifier=local.lovelife.desktop` 与 `CFBundleExecutable=LoveLifeDesktop` 匹配，`plutil` 用 `if !` 捕获包装），转绿且原目录完好。
+3. **最终验签失败回滚与 C 细节、路径与信号加固**：
+   - 测试 5 新增「最终安装路径 `codesign --verify` 注入一次失败」用例：在沙箱 `fake-codesign-bin/codesign` 只对最后一个参数精确等于最终 `$installed_app` 且带 `--verify` 的调用返回 1，其余 `exec /usr/bin/codesign "$@"` 透传（不影响构建与 staging 签名验证）。断言返回 exit `1`、stdout 空、stderr 首行 `install-app: `、`/usr/bin/codesign --verify --strict` 验证旧包通过、**旧 `.app` 目录 inode 与二进制 sha256 前后一致**、`ls -A` 无 `.lovelife-stage.*`/`.lovelife-backup.*` 残留。
+   - 测试 5 同时新增 C `create` 对已存在输出路径拒绝（非零退出、原文件内容不变）断言；实现侧加 `lstat` 前置检查，并将 `aliasH = NULL` 移到 `AddResource` 的 `ResError()` 确认成功之后。
+   - 信号 trap 改为 `on_signal()`（先 `printf 'install-app: interrupted by signal\n' >&2` 再 `exit 1`）；`installed_app_phys`/`desktop_dir_phys` 的 `pwd -P` 赋值改为 `if !` 包装。`validate_dir_arg` 增拒 `//` 开头与 `..` 路径段，测试 3 先加 `dest-dotdot` 等 3 个负例确认红（`dest-dotdot: expected exit 2, got 0`）后实现转绿。
+   - 测试 6 轮询后补显式 `v1=2` 且 `v2=1` 兜底断言。所有 `trap` 回滚逻辑核对：回滚 `mv` 失败时保留备份目录并输出 `install-app: backup retained at ...` 到 stderr，原退出码经 `ci_rc` 与 `return "$ci_rc"` 保持非零。
+
+### 主线同步与全量范围
+
+- 在干净工作区执行 `git fetch origin main` 与普通 `git merge origin/main`（合并提交 `cafe32b`，`ort` 策略自动合并 README/architecture/roadmap 无文本冲突，未 rebase、未强推）。README 同时保留 #20 的 `delete` 命令说明与本工单安装/正式图标说明。
+- 合并后全量门禁实测：`swift build` 通过、`swift test` **62 项**全绿（52 + 10 删除测试）、`Scripts/check.sh` 通过（`Scripts/check.d/` 下 `10`–`85` 全部子脚本含 `80` 与 `85-task-delete.sh` 均通过）、`swift build --product LoveLifeDesktop` 与 `Scripts/build-app.sh` 通过、`git diff --check` 通过、`! grep -R -F "|| true" Scripts/check.d` 通过。
+- `Assets/Icon/AppIcon-1024.png` 字节全程未再改动，SHA-256 保持 `a6f88cc9b3c216b95c4a98c8a86f4bf70f306bad7942b846d7b43b41ddbe52fd`。
+- 默认库验收第 3 条补充说明：合并 #20 后 CLI 已具备 `delete` 命令可删除任务（因此即便在默认库测试也可由 CLI 清理新建任务 ID），但在未获主人授权前 Worker 仍不代写真实默认库；第 3 条仍列「主人亲手真实任务/默认可删测试任务核对」与「隔离库替代」请主人定夺。真实 `/Applications` 与真实 `~/Desktop` 默认路径安装、Finder 物理鼠标双击实拍与 Step 5.2 源码沙箱变异仍未执行，保持未勾选。
+
+### 最终截图口径确认（2027-01-01 协调者指令）
+
+截图收尾时屏幕已自动锁定（`CGSSessionScreenIsLocked=1`），按协调者指令不触碰也不绕过锁屏、不轮询等待。已删除旧的列表视图 `01` 截图，PR「界面实际效果」**只引用**干净且为 Figma 正式图标的 `02-dock-or-app-icon.png`（`NSWorkspace` 实测解析展示图，已注明非 Dock 实时截屏）与 `03-installed-window.png`（解锁会话实拍的经替身启动主窗口，仅含沙箱虚构任务），`01` 大图勾选项保持未勾选。`Assets/Icon/AppIcon-1024.png` 字节未再改动，SHA-256 保持 `a6f88cc9b3c216b95c4a98c8a86f4bf70f306bad7942b846d7b43b41ddbe52fd`。

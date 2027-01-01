@@ -24,7 +24,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 - **默认 `Package.swift` 零改动**，不增 target、不增资源声明、不引第三方 Swift 包；图标源文件放在根目录 `Assets/` 下而非 `Sources/` 内，避免 SwiftPM 对未声明资源产生告警。
 - **Swift 源码零改动**（`Sources/` 下所有 `.swift` 不修改）：图标经 `Info.plist` + `Resources` 生效，默认数据库路径逻辑已有且已有测试保障；不新增业务规则或 CLI 命令。
 - **`Scripts/check.sh` 本体零改动**：自动测试通过新增 `Scripts/check.d/80-desktop-icon-launcher.sh` 由现有 `for script in Scripts/check.d/*.sh` 循环自动执行。
-- 不新增 Core/CLI 业务接口，不新增 Swift 测试 target；`Tests/` 不改动（现有 52 项 Swift 测试保持全绿）。
+- 不新增 Core/CLI 业务接口，不新增 Swift 测试 target；`Tests/` 不由本工单改动（本工单合并含 #20 的主线后 `swift test` 为 62 项全绿）。
 - 本工单**不强行修改** `docs/roadmap.md` 与 `README.md` 中 v0.1 尚未关闭的 2 个 GUI 补验勾选/条目状态；只补充与本工单直接相关的安装、图标、启动说明与状态，保持聚焦。
 - 自动测试与 PR 阶段未经主人单独确认，不执行真实 `/Applications` 安装、不写真实 `~/Desktop`；未经主人授权不 push、不合并主线、不关单。本工单一个 Issue、一个独立 Worktree、一名执行 Worker、最终一个 Draft PR。
 
@@ -151,16 +151,17 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 
 保持 `#!/bin/sh`、`set -eu`、`cd "$(dirname "$0")/.."` 风格：
 
-1. `swift build --product LoveLifeDesktop`
-2. 定义 `app=.build/LoveLife.app`，先自检 `[ "$app" = ".build/LoveLife.app" ]` 后执行 `rm -rf "$app"` 清理旧包，再 `mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"` 全新组装（避免历史残留文件混进签名导致 `codesign --verify --strict` 失败）；拷入 `$(swift build --show-bin-path)/LoveLifeDesktop` 到 `$app/Contents/MacOS/`。
-3. 用 heredoc 写入 `$app/Contents/Info.plist`：保留 §1.4 全部 9 个既有键值（`CFBundleShortVersionString` 与 `0.1.0` 同行），新增 `<key>CFBundleIconFile</key><string>AppIcon</string>`，不加 `LSEnvironment`。
-4. 校验 `Assets/Icon/AppIcon-1024.png` 存在 → 生成 `.build/icon-build/AppIcon.iconset` 10 个 PNG → `iconutil -c icns` → `cp` 到 `$app/Contents/Resources/AppIcon.icns`。
-5. **包内所有文件全部落盘之后，最后才执行签名与校验**：
+1. **源图标早期校验（在 `swift build` 与删建 `.app` 之前）**：校验 `Assets/Icon/AppIcon-1024.png` 存在且为普通文件、非符号链接（`[ -f "$src_icon" ] && [ ! -L "$src_icon" ]`），并用 `sips -g pixelWidth -g pixelHeight -g hasAlpha`（`if !` 捕获输出）断言值精确为 `1024`、`1024`、`yes`；任一不满足统一 `echo "build-app: Assets/Icon/AppIcon-1024.png must be a regular non-symlink 1024x1024 PNG with alpha" >&2; exit 1`，此时 `.build/LoveLife.app` 与 `.build/` 均不会生成。
+2. `swift build --product LoveLifeDesktop`
+3. 定义 `app=.build/LoveLife.app`，先自检 `[ "$app" = ".build/LoveLife.app" ]` 后执行 `rm -rf "$app"` 清理旧包，再 `mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"` 全新组装（避免历史残留文件混进签名导致 `codesign --verify --strict` 失败）；拷入 `$(swift build --show-bin-path)/LoveLifeDesktop` 到 `$app/Contents/MacOS/`。
+4. 用 heredoc 写入 `$app/Contents/Info.plist`：保留 §1.4 全部 9 个既有键值（`CFBundleShortVersionString` 与 `0.1.0` 同行），新增 `<key>CFBundleIconFile</key><string>AppIcon</string>`，不加 `LSEnvironment`。
+5. 校验 `Assets/Icon/AppIcon-1024.png` 存在 → 生成 `.build/icon-build/AppIcon.iconset` 10 个 PNG → `iconutil -c icns` → `cp` 到 `$app/Contents/Resources/AppIcon.icns`。
+6. **包内所有文件全部落盘之后，最后才执行签名与校验**：
    ```sh
    codesign --force --sign - "$app"
    codesign --verify --strict "$app"
    ```
-6. `echo "$app"` 输出 `.build/LoveLife.app`（保持既有输出契约）。
+7. `echo "$app"` 输出 `.build/LoveLife.app`（保持既有输出契约）。
 
 严禁「先 `codesign` 再往 `Contents/Resources` 塞图标」（测试 `test_build_app_icon_bundle_and_signature` 与测试 4 对 `.build` 产物和安装后产物分别跑 `codesign --verify --strict`）。
 
@@ -185,7 +186,7 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 
 1. 非空字符串（`[ -n "$1" ]`），不等于 `/`。
 2. 必须以 `/` 开头（绝对路径；拒绝相对路径与未展开的 `~`）。
-3. 不含换行 LF（`\n`）、回车 CR（`\r`）或制表符 TAB（`\t`）。用 **`LC_ALL=C` 下 `tr` 删除这三个字节前后比较字节长度**的 POSIX 方式判断（不内嵌字面换行/回车跨行引号；`LC_ALL=C` 保证按字节处理，UTF-8 中文路径字节不属于这三个 ASCII 控制字节，绝不误伤中文路径；NUL 在 POSIX `execve` 参数层已被内核禁止）。具体写法见计划 Step 3.3 `validate_dir_arg()`，可直接照写。
+3. 不以 `//` 开头、不含 `..` 路径段（中间或末尾 `/..` 均拒绝，防止等价路径绕过），不含换行 LF（`\n`）、回车 CR（`\r`）或制表符 TAB（`\t`）。用 **`LC_ALL=C` 下 `tr` 删除这三个字节前后比较字节长度**的 POSIX 方式判断（不内嵌字面换行/回车跨行引号；`LC_ALL=C` 保证按字节处理，UTF-8 中文路径字节不属于这三个 ASCII 控制字节，绝不误伤中文路径；NUL 在 POSIX `execve` 参数层已被内核禁止）。具体写法见计划 Step 3.3 `validate_dir_arg()`，可直接照写。
 
 **退出码与输出契约（测试断言严格按此执行，两边统一）**：
 
@@ -207,6 +208,10 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
    - `mkdir -p .build/tools`（经 `run_or_fail "mkdir tools dir" mkdir -p .build/tools` 完整带 label 形式）后把工具编译到 `.build/tools/.make-finder-alias.tmp.$$` 并 `mv` 到 `.build/tools/make-finder-alias`（分别用 label `"compile finder alias tool"` 与 `"install finder alias tool"` 的完整 `run_or_fail` 调用执行，完整命令见计划 Step 4.3）；失败捕获 stderr 后按 §5.2 运行期格式打印（首行 `install-app: ` 前缀）并 `exit 1`。
 3. **预检目标目录与桌面冲突（安全分支一次写全，放在 `build-app.sh` 之前）**：
    - `dest_dir` 若已存在但不是目录（`[ -e "$dest_dir" ] && [ ! -d "$dest_dir" ]`）→ 报错 `exit 1`。
+   - **安装目标 `$installed_app`（`$dest_dir/LoveLife.app`）身份预检（Blocker 修复，放在 `build-app.sh` 与任何移动/删除之前）**：
+     - 若为符号链接（`[ -L "$installed_app" ]`）或已存在但不是目录（`[ -e "$installed_app" ] && [ ! -d "$installed_app" ]`）→ stderr 首行 `install-app: ` 并 `exit 1`，绝不移动或删除它。
+     - 若为已存在目录：要求 `Contents/Info.plist` 可读（`[ -r ... ]`），且 `plutil -extract CFBundleIdentifier raw -o -`（包装在 `if !` 显式分支捕获 stderr，失败先打 `install-app: ` 行再附错误并 `exit 1`）精确等于 `local.lovelife.desktop`，同时核对 `CFBundleExecutable` = `LoveLifeDesktop`（同样 `if !` 包装）；任一不符（非 LoveLife 目录、异 bundle id 如 `com.example.other`、损坏/无 plist 目录）一律报错 `exit 1` 拒绝覆盖，原目录字节不动且不产生 `.lovelife-*` 目录。
+     - 预检通过后备份恒为目录，备份/回滚路径与 `-d` 判断完备；信号 trap 统一走 `on_signal()`（先 `printf 'install-app: interrupted by signal\n' >&2` 再 `exit 1`），保证信号中断 stderr 首行也为 `install-app: `；`installed_app_phys`/`desktop_entry_phys` 的 `pwd -P` 赋值用显式 `if !` 包装。
    - `desktop_entry="$desktop_dir/爱生活"`：
      - 若为符号链接（`[ -L "$desktop_entry" ]`）或目录（`[ -d "$desktop_entry" ]`）→ `install-app: desktop entry conflict` 并 `exit 1`。
      - 若已存在普通文件（`[ -e "$desktop_entry" ]`）→ 调用 `.build/tools/make-finder-alias is-alias "$desktop_entry"`（输出重定向）：**exit 0 表示它是可识别的经典 `alis` 替身（即使目标已被手动删除而悬空，也允许重装替换）；exit 非 0 表示普通用户文件或非替身文件，拒绝覆盖并 `exit 1`**。注意这里**不能用 `resolve` 判断能否替换**，因为悬空替身 `resolve` 必然失败但仍是合法的替身文件。
@@ -242,10 +247,10 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
   - 用 `Boolean resFileOpen = false;` 跟踪打开状态：`FSOpenResourceFile` 成功后置 `true`。成功路径在 `AddResource` 的 `ResError()` 检查通过**之后**调用 `CloseResFile(refNum)` 并置 `resFileOpen = false`；`CloseResFile` 之后文件已关闭，不再对该文件句柄调用 `ResError()` 做失败判定。**失败清理路径若 `resFileOpen` 仍为真，先在 `CloseResFile` 前读取记录 `ResError()` 判断错误，再调用 `CloseResFile(refNum)` 并置 `resFileOpen = false`**，随后才执行 `DisposeHandle`/释放引用并清理残缺文件，保证资源叉已打开时不漏关、不重复关。
   - `aliasH` 所有权：`AddResource((Handle)aliasH, 'alis', 0, NULL)` 成功后资源句柄归资源文件管理，把本地 `aliasH = NULL`（或置标志）避免重复释放；若在 `AddResource` 之前或 `AddResource` 失败时退出，在统一失败清理处对仍非空的 `aliasH` 调 `DisposeHandle((Handle)aliasH)`，并 `CFRelease` 已创建的 `CFString`、释放已 `malloc` 的缓冲区，同时尽力清理未完整生成的目标新文件（仅限本次 `create` 刚新建的那个路径）。
 - 子命令 `create <targetAppPath> <newAliasPath>`（`<newAliasPath>` 必须尚不存在）：
-  1. 拆出父目录与文件名，`FSPathMakeRef` 得 `targetRef` 与 `parentRef`；`FSNewAliasMinimal(&targetRef, &aliasH)`。
+  1. **先用 `lstat(outPath, &lst)` 检查输出路径不存在**（若已存在则立即报错 exit 1，绝不覆盖已有文件或目录）；再拆出父目录与文件名，`FSPathMakeRef` 得 `targetRef` 与 `parentRef`；`FSNewAliasMinimal(&targetRef, &aliasH)`（`fileCreated` 仅在 `FSCreateResourceFile` 真正成功后置真）。
   2. `CFStringCreateWithCString` UTF-8 → `UniChar`；`FSGetResourceForkName(&rStr)` 得 `HFSUniStr255`；`FSCreateResourceFile(&parentRef, uCount, uBuf, 0, NULL, rStr.length, rStr.unicode, &newRef, NULL)` 创建带资源叉的新文件（`dupFNErr` 报错退出）。
   3. `FSGetCatalogInfo` 读 `FSCatalogInfo`，`FInfo fi; memset(&fi,0,sizeof(fi)); fi.fdType='alis'; fi.fdCreator='MACS'; fi.fdFlags=0x8000; memcpy(info.finderInfo,&fi,sizeof(FInfo));` 后 `FSSetCatalogInfo`（**必须用 `FInfo` 结构体内存布局写字段**，不能手按字节写 `finderInfo[8]`）。
-  4. `FSOpenResourceFile(&newRef, rStr.length, rStr.unicode, fsRdWrPerm, &refNum)`（**必须传 `rStr` 资源叉名，传 NULL 会写进数据叉**；成功后置 `resFileOpen=true`）→ `UseResFile` + `ResError()` → `AddResource` + `ResError()` → 成功后置 `aliasH=NULL` → `CloseResFile` 并置 `resFileOpen=false` → 释放 `cfName`/`uBuf`；失败清理分支按上面 `resFileOpen` 规则先关资源叉再释放句柄/内存并删残缺文件。
+  4. `FSOpenResourceFile(&newRef, rStr.length, rStr.unicode, fsRdWrPerm, &refNum)`（**必须传 `rStr` 资源叉名，传 NULL 会写进数据叉**；成功后置 `resFileOpen=true`）→ `UseResFile` + `ResError()` → `AddResource` + 先取 `ResError()` 检查 → 确认无错误后才置 `aliasH=NULL` 移交所有权（失败路径句柄仍由 cleanup 释放） → `CloseResFile` 并置 `resFileOpen=false` → 释放 `cfName`/`uBuf`；失败清理分支按上面 `resFileOpen` 规则先关资源叉再释放句柄/内存并删残缺文件。
   5. 全部成功 **`stdout` 为空、exit `0`**；任一步失败 stderr 输出 `make-finder-alias: ...` 并 **exit `1`**。
 - 子命令 `resolve <aliasPath>`：
   1. `FSPathMakeRef` 成功后调 `FSResolveAliasFile(&ref, false, &isDir, &wasAliased)`——**第二个参数 `bMount` 必须为 `false`**（禁止触发挂载离线/网络卷或弹挂载窗口，保证纯本地解析），`isDir` 类型为 `Boolean`、`wasAliased` 为 `Boolean`。
@@ -288,11 +293,11 @@ LoveLife 0.1.0 已有 SwiftUI 桌面 App 与 `lovelife` CLI，两者共用 `Love
 | 顺序 | 测试函数精确名称 | 核心可证伪断言与覆盖需求 |
 | --- | --- | --- |
 | 1 | `test_master_icon_source` | 资产输入槽 `Assets/Icon/AppIcon-1024.png` 存在且为普通文件，`sips -g pixelWidth -g pixelHeight -g hasAlpha` 校验为 1024×1024 且 `hasAlpha=yes`；由它经 `sips` 生成的 iconset 恰好含标准 10 个非空尺寸文件、`iconutil -c icns` 产出非空 `.icns`（头 4 字节与 `sips` format 均为 `icns`），`iconutil -c iconset` 反解回 10 个非空文件（`AC18-01`） |
-| 2 | `test_build_app_icon_bundle_and_signature` | `build-app.sh` 全新清理重建产物：`CFBundleIconFile` = `AppIcon`；§1.4 全部 **9 个既有键**精确等于表值；`LSEnvironment` 不存在；`Resources/AppIcon.icns` 非空、头 4 字节 `icns`、`sips` format 为 `icns`、`iconutil` 反解 10 个标准尺寸齐全且抽查 16 与 1024 像素；`codesign --verify --strict` 通过（`AC18-01`、`AC18-02`） |
-| 3 | `test_install_help_and_invalid_args` | `--help`/`-h` exit 0 且 stdout 含 `--dest-dir`、`--desktop-dir`；相对路径、空串、`/`、含 LF/CR（`\r`）/TAB 沙箱内路径、尾部未知参数、尾部重复 flag 缺值、尾部裸位置参数均 exit `2`、stdout 0 字节、stderr 恰 1 行以 `install-app: ` 开头；每个调用先给安全沙箱双目录参数、畸形 token 放最后，并加 `HOME="$scratch/fake-home"` 环境前缀且在 `$scratch` 工作目录运行（解析器若有 bug 忽略畸形参数也只会落进沙箱），断言 fake HOME 默认目录与仓库相对测试路径未被创建；本函数只调用 `install-app.sh`（`AC18-05`） |
+| 2 | `test_build_app_icon_bundle_and_signature` | `build-app.sh` 全新清理重建产物：`CFBundleIconFile` = `AppIcon`；§1.4 全部 **9 个既有键**精确等于表值；`LSEnvironment` 不存在；`Resources/AppIcon.icns` 非空、头 4 字节 `icns`、`sips` format 为 `icns`、`iconutil` 反解 10 个标准尺寸齐全且抽查 16 与 1024 像素；`codesign --verify --strict` 通过（`AC18-01`、`AC18-02`） |；另用沙箱复制脚本夹具验证源图为 512×512、无 alpha、缺失或符号链接时在 `swift build` 前以非零退出并输出 `build-app: ` 错误且不生成 `.build`（均在函数内）
+| 3 | `test_install_help_and_invalid_args` | `--help`/`-h` exit 0 且 stdout 含 `--dest-dir`、`--desktop-dir`；相对路径、空串、`/`、含 LF/CR（`\r`）/TAB 沙箱内路径、尾部未知参数、尾部重复 flag 缺值、尾部裸位置参数、`..` 路径段与 `//` 开头均 exit `2`、stdout 0 字节、stderr 恰 1 行以 `install-app: ` 开头；每个调用先给安全沙箱双目录参数、畸形 token 放最后，并加 `HOME="$scratch/fake-home"` 环境前缀且在 `$scratch` 工作目录运行（解析器若有 bug 忽略畸形参数也只会落进沙箱），断言 fake HOME 默认目录与仓库相对测试路径未被创建；本函数只调用 `install-app.sh`（`AC18-05`） |
 | 4 | `test_install_to_override_dirs_idempotent` | 用**尚不存在的嵌套** `dest` 与 `desk`（如 `$scratch` 下带空格的 `dest parent/apps` 与 `desktop parent/new desk`，测试脚本不预建它们）验证自动创建；第 1 次安装后 `$desk` 自动建好、stdout 恰 2 行物理路径；安装后 `.app` 9 键 + 图标 + 无 `LSEnvironment` + 严格签名；桌面 `爱生活` 非符号链接、`make-finder-alias resolve` 解析物理路径精确等于安装目标（工具由本测试函数第 1 次调用 `install-app.sh` 生成，自给自足）；随后往 `$desk` 放入 `keep.txt` 与 `keep folder/note.txt` 再跑第 2 次验证幂等、用户文件字节不变、两目录均无 `.lovelife-*` 临时/备份残留（`AC18-03`、`AC18-04`、`AC18-05`） |
-| 5 | `test_install_collision_protection` | 只通过调用 `install-app.sh` 间接触发工具编译与安装，不依赖其他测试是否跑过；同名普通非替身文件、目录、符号链接及目标父目录为普通文件时均 exit `1`（非零且脚本统一为 1）、stdout 0 字节、stderr **首行**以 `install-app: ` 开头；原对象字节/类型不变、目标 `$dest/LoveLife.app` 未生成（冲突预检在 `build-app.sh` 前）；正例：本函数先在沙箱安装一次生成真替身，再把目标 App 移走来制造**悬空旧替身**，重跑安装期望 **exit 0 成功替换悬空替身**，新替身经 `resolve` 精确指向本次安装目标（`AC18-05`） |
-| 6 | `test_desktop_launcher_open_isolated_data_dir` | 函数内自行拼路径并自己调用一次 `install-app.sh` 装到本函数专属沙箱目录（不依赖测试 4 全局变量或安装状态），不假定执行顺序；以 `open -n --env LOVELIFE_DATA_DIR="$iso_data" <沙箱替身>` 启动独立实例，确认临时库从无到有、`user_version=2`、`tasks` 表存在、精确 `comm` 路径进程在运行；`$cli` 同隔离库新增并读回虚构任务；按「TERM 8s → KILL 5s → 确认退出」策略清理并确认无残留进程后检查库在 `$scratch` 内（`AC18-04`、`AC18-06`） |
+| 5 | `test_install_collision_protection` | 桌面同名普通文件/目录/符号链接及安装目标 `$installed_app` 为非 LoveLife 目录（含 `precious.txt` 子文件）/普通文件/符号链接/异 bundle ID（如 `com.example.other`）时均 exit `1`、stdout 空、stderr 首行 `install-app: `，原文件与目录内容字节不动、无 `.lovelife-*` 残留；正常 `local.lovelife.desktop` 旧包重复升级仍成功；C `create` 拒绝已存在输出路径且不修改原文件；桌面悬空旧替身可重装替换；模拟最终安装路径 `codesign --verify` 失败时返回 exit `1`、旧版 App 目录原 inode 与二进制哈希恢复、`/usr/bin/codesign --verify --strict` 通过且无 staging/backup 残留（`AC18-03`–`AC18-05`） |
+| 6 | `test_desktop_launcher_open_isolated_data_dir` | 函数内自行拼路径并自己调用一次 `install-app.sh` 装到本函数专属沙箱目录（不依赖测试 4 全局变量或安装状态），不假定执行顺序；以 `open -n --env LOVELIFE_DATA_DIR="$iso_data" <沙箱替身>` 启动独立实例，确认临时库从无到有、`user_version=2`、`tasks` 表存在（轮询结束后显式断言 `v1=2` 且 `v2=1`，不依赖后续步骤间接失败）、精确 `comm` 路径进程在运行；`$cli` 同隔离库新增并读回虚构任务；按「TERM 8s → KILL 5s → 确认退出」策略清理并确认无残留进程后检查库在 `$scratch` 内（`AC18-04`、`AC18-06`） |
 | 7 | `test_readme_documents_install_and_isolation` | README 含 `Scripts/install-app.sh`、`--dest-dir`、`--desktop-dir`、`/Applications/LoveLife.app`、`LOVELIFE_DATA_DIR` 隔离说明、`AppIcon` 与 `Figma` 正式图标来源说明，且不把当前图标描述为「临时占位」；「桌面人工复核入口」原有小节保留（`AC18-06`） |
 
 ### 6.3 「双击用默认日常库」的安全验证方式（含待主人拍板项）
@@ -379,11 +384,11 @@ Issue #18 验收清单第 3 条原文要求「双击启动后使用默认日常�
 
 ### 10.1 实现结果与实测验证记录（2027-01-01）
 
-- **实现与文档状态**：非美术部分已按 TDD 完成实现并跑通全量门禁；本仓库基线为 `3c7444d`，`swift test` 实测 **52 项测试全部通过**（与主线一致，非 #20 分支数量）。`Scripts/check.sh`（自动包含新增 `80-desktop-icon-launcher.sh` 的 7 个测试函数）、`swift build`、`Scripts/build-app.sh`、`swift build --product LoveLifeDesktop` 均通过；`Scripts/check.d` 下保持 **0 处 `|| true`**（清理统一用 `try_quiet`）。
+- **实现与文档状态**：非美术部分已按 TDD 完成实现并跑通全量门禁；初始 TDD 基线 `3c7444d` 时 `swift test` 为 52 项；普通 `git merge origin/main` 同步含 #20 删除功能的主线（`cafe32b`）后，`swift test` 实测 **62 项全部通过**，`Scripts/check.sh` 执行 `10`–`85` 全部子脚本（含 `80` 与 `85-task-delete.sh`）全部通过。`Scripts/check.sh`（自动包含新增 `80-desktop-icon-launcher.sh` 的 7 个测试函数）、`swift build`、`Scripts/build-app.sh`、`swift build --product LoveLifeDesktop` 均通过；`Scripts/check.d` 下保持 **0 处 `|| true`**（清理统一用 `try_quiet`）。
 - **C 工具与编译细节回写**：编译由 `compile_alias_tool` 经 `xcrun clang` 执行（保证 SDK sysroot 正确），替代早期草案的 `xcrun --find clang` 直接取路径方式；其余 C 规则（`ResFileRefNum`、`resFileOpen` 失败先关叉、`ResError` 检查、`bMount=false`、`is-alias` 区分悬空替身）均按计划原样实现。
 - **自动测试发现并修复的进程清理缺陷（已验证）**：首轮运行测试 6 后发现沙箱测试 App 残留孤儿进程——原因是 `mktemp` 返回的逻辑路径 `/var/...` 与二进制 `pwd -P` 物理路径 `/private/var/...` 前缀不一致，导致 `terminate_test_app` 的沙箱前缀守卫误判跳过清理并清空变量、后置断言又读了已清空的变量（假绿）。修复：脚本 `scratch` 统一规范化为 `pwd -P` 物理路径、守卫拒绝时 `fail` 而非静默放行、后置断言使用独立保存的 `t6_bin` 变量。修复后**连续运行 3 次 `80` 脚本全部通过且 0 沙箱孤儿进程残留**；此前残留的 4 个本次测试孤儿进程已按精确路径核对后清理，未触碰主人正在运行的桌面进程（PID 5471）及其他工作区进程。
-- **沙箱 UAT 与截图实测**（仓库外沙箱，截图未入库）：`install-app.sh` 安装到沙箱目录后，`mdls` 实测替身 `kMDItemContentType = "com.apple.alias-file"`、`kMDItemKind = "替身"`，`resolve` 解析结果与安装 `.app` 物理路径完全一致，重复安装幂等通过；经沙箱替身执行 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离目录>` 拉起 App（父进程为 launchd、无终端窗口），隔离库被创建且 `user_version=2`，写入虚构任务后窗口正常展示（截图 `03-installed-window.png`）。`01-finder-icon-and-alias.png` 为访达窗口实拍，可见 `.app` 与「爱生活」替身均显示主人 Figma 正式图标（白底圆角方块配青绿几何造型）。正式图标换入后在全新沙箱路径重跑 UAT：替身 `mdls` 为 `com.apple.alias-file`，首次经替身 `open -n --env` 启动建隔离库 `user_version=2`，写入两条虚构任务退出后再次经替身启动重开窗口显示保留的两条虚构任务（`03-installed-window.png`）；`02-dock-or-app-icon.png` 采用明确标注来源的 **`NSWorkspace` 实测应用图标展示图**展示正式图标（非 Dock 实时截屏，因 Dock 在宿主会话自动隐藏且前台窗口遮挡，未强行改主人 Dock 偏好）。测试用沙箱 App 进程与 Finder 测试窗口均已关闭清理。
-- **未做/待主人后续项（保持未勾选）**：未在真实 `/Applications` 或真实 `~/Desktop` 执行默认路径安装；未对真实默认日常库写入测试任务；未做 Finder 物理鼠标双击真实桌面的实拍验收；`Assets/Icon/AppIcon-1024.png` 已替换为主人 Figma 正式图标（960×960 原稿重采样至 1024×1024），并用新图标重新打包与重新拍摄沙箱截图。
+- **沙箱 UAT 与截图实测**（仓库外沙箱，截图未入库）：`install-app.sh` 安装到沙箱目录后，`mdls` 实测替身 `kMDItemContentType = "com.apple.alias-file"`、`kMDItemKind = "替身"`，`resolve` 解析结果与安装 `.app` 物理路径完全一致，重复安装幂等通过；经沙箱替身执行 `open -n --env LOVELIFE_DATA_DIR=<沙箱隔离目录>` 拉起 App（父进程为 launchd、无终端窗口），隔离库被创建且 `user_version=2`，写入虚构任务后窗口正常展示（截图 `03-installed-window.png`）。`01` 计划在 Finder 图标视图重拍大图时系统已因空闲自动锁屏（`CGSSessionScreenIsLocked=1`），按协调者指令不绕过锁屏且已删除旧列表图，PR 不引用 `01`、只引用 `02` 与 `03`。正式图标换入后在全新沙箱路径重跑 UAT：替身 `mdls` 为 `com.apple.alias-file`，首次经替身 `open -n --env` 启动建隔离库 `user_version=2`，写入两条虚构任务退出后再次经替身启动重开窗口显示保留的两条虚构任务（`03-installed-window.png`）；`02-dock-or-app-icon.png` 采用明确标注来源的 **`NSWorkspace` 实测应用图标展示图**展示正式图标（非 Dock 实时截屏，因 Dock 在宿主会话自动隐藏且前台窗口遮挡，未强行改主人 Dock 偏好）。测试用沙箱 App 进程与 Finder 测试窗口均已关闭清理。
+- **未做/待主人后续项（保持未勾选）**：未在真实 `/Applications` 或真实 `~/Desktop` 执行默认路径安装；未对真实默认日常库写入测试任务；未做 Finder 物理鼠标双击真实桌面的实拍验收；Finder 图标视图实时大图 `01` 因会话自动锁屏未拍（已列入未验证/待补项）；`Assets/Icon/AppIcon-1024.png` 已替换为主人 Figma 正式图标（960×960 原稿重采样至 1024×1024），并用新图标重新打包与重新拍摄沙箱截图。
 
 ### 10.2 正式 Figma 图标替换记录（2027-01-01）
 

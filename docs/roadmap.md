@@ -26,7 +26,7 @@
 
 - **非美术部分已实现并自动验收**：`Scripts/build-app.sh` 集成 10 尺寸 `AppIcon.icns` 打包、`CFBundleIconFile` 与严格签名验证；新增 `Scripts/install-app.sh`（默认 `/Applications/LoveLife.app` + 桌面经典 Finder 替身 `~/Desktop/爱生活`，支持 `--dest-dir`/`--desktop-dir` 覆盖，无 `sudo`、含冲突保护与回滚）；新增 `Scripts/check.d/80-desktop-icon-launcher.sh` 由 `Scripts/check.sh` 自动执行（资产/iconset/icns 契约、参数与 CR/LF/TAB 负例、幂等与冲突保护、悬空替身替换、隔离库 `open -n --env` 启动与跨进程一致性）。
 - **正式图标已接入**：`Assets/Icon/AppIcon-1024.png` 已替换为**主人在 Figma 绘制的正式图标**（960×960 原稿重采样至 1024×1024 的 RGBA PNG），并已验证打入 `.app` 的 `AppIcon.icns` 为正式图标。
-- **实测结果**：换入正式图标后 `swift test` 52 项全绿、`Scripts/check.sh`（含 `80` 的 7 个测试函数）与 `Scripts/build-app.sh` 全通过；沙箱安装替身为标准 `com.apple.alias-file`、`resolve` 与物理路径一致、隔离库 `open -n --env` 拉起 App 建库 `user_version=2` 并正常显示虚构任务窗口（访达正式图标与替身实拍已核对；`NSWorkspace` 应用图标展示图同步展示正式图标并注明非 Dock 实时截屏）。
+- **实测结果**：换入正式图标并同步含 #20 删除功能的主线后，`swift test` 62 项全绿、`Scripts/check.sh`（`10`–`85` 全部子脚本含 `80` 与 `85`）与 `Scripts/build-app.sh` 全通过；沙箱安装替身为标准 `com.apple.alias-file`、`resolve` 与物理路径一致、隔离库 `open -n --env` 拉起 App 建库 `user_version=2` 并正常显示虚构任务窗口（访达正式图标与替身实拍已核对；`NSWorkspace` 应用图标展示图同步展示正式图标并注明非 Dock 实时截屏）。
 - **未冒充完成项**：真实 `/Applications` 与真实 `~/Desktop` 默认路径安装、真实默认日常库写入测试与 Finder 物理鼠标双击验收，需主人确认或亲自执行后补验；不改动上方 v0.1 表格中已有的 `GUI 待补验¹` 状态。
 
 ¹ 待补验范围包括桌面真实点击、快捷键与文本焦点、保护目录/文件选择面板、恢复二次确认、坏文件不破坏当前界面、断网桌面第 1 节情境及截图。最短人工复核路径见 `README.md` 的“桌面人工复核入口”。
@@ -46,3 +46,5 @@ A01–A15 的 Core/CLI 自动证据和桌面人工状态由 T7 Draft PR 汇总�
 ## 后续边界
 
 多级任务树、习惯、重复任务、季度和年度规划、多端支持仍未实现。独立笔记系统、自动顺延、内置晨间向导、云同步、账号、多用户权限、内置 AI 和 MCP 也不属于 v0.1 交付范围。
+
+补充（审阅返修收口）：`install-app.sh` 已增加安装目标身份预检（拒绝覆盖同名非 LoveLife 目录/普通文件/链接）及最终验签失败自动回滚测试；`build-app.sh` 在编译前校验源图标尺寸与 alpha。同步 `origin/main`（含 #20 删除功能，`cafe32b`）后 `swift test` 为 **62 项**，`Scripts/check.sh` 执行 `10`–`85` 全部子脚本（含 `80`、`85`）全部通过。

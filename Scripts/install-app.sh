@@ -47,6 +47,12 @@ validate_dir_arg() {
     [ -n "$vda_p" ] || arg_fail "directory argument must not be empty"
     [ "$vda_p" != "/" ] || arg_fail "root directory is not allowed"
     case "$vda_p" in
+        //*) arg_fail "directory argument must not start with double slash" ;;
+    esac
+    case "$vda_p/" in
+        */../*) arg_fail "directory argument must not contain .. path segments" ;;
+    esac
+    case "$vda_p" in
         /*) ;;
         *) arg_fail "directory argument must be an absolute path" ;;
     esac
@@ -114,7 +120,11 @@ cleanup_install() {
 }
 
 trap cleanup_install EXIT
-trap 'exit 1' HUP INT TERM
+on_signal() {
+    printf 'install-app: interrupted by signal\n' >&2
+    exit 1
+}
+trap on_signal HUP INT TERM
 
 mktemp_or_die() {
     mtd_label="$1"
@@ -163,6 +173,7 @@ cat > "$c_src" <<'EOF'
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 static int fail_msg(const char *msg) {
     fprintf(stderr, "make-finder-alias: %s\n", msg);
@@ -170,6 +181,8 @@ static int fail_msg(const char *msg) {
 }
 
 static int do_create(const char *targetPath, const char *outPath) {
+    struct stat lst;
+    if (lstat(outPath, &lst) == 0) return fail_msg("output path already exists");
     char parentPath[4096];
     size_t len = strlen(outPath);
     if (len == 0 || len >= sizeof(parentPath)) return fail_msg("output path too long");
@@ -230,8 +243,8 @@ static int do_create(const char *targetPath, const char *outPath) {
     if (ResError() != noErr) { (void)fail_msg("UseResFile error"); goto cleanup; }
     AddResource((Handle)aliasH, 'alis', 0, NULL);
     OSErr addErr = ResError();
-    aliasH = NULL;
     if (addErr != noErr) { (void)fail_msg("AddResource error"); goto cleanup; }
+    aliasH = NULL;
     CloseResFile(refNum);
     resFileOpen = false;
 
@@ -298,6 +311,35 @@ if [ -e "$dest_dir" ] && [ ! -d "$dest_dir" ]; then
     printf 'install-app: dest dir exists but is not a directory\n' >&2
     exit 1
 fi
+if [ -L "$installed_app" ]; then
+    printf 'install-app: install target is a symbolic link, refusing to overwrite\n' >&2
+    exit 1
+fi
+if [ -e "$installed_app" ] && [ ! -d "$installed_app" ]; then
+    printf 'install-app: install target exists and is not a directory, refusing to overwrite\n' >&2
+    exit 1
+fi
+if [ -d "$installed_app" ]; then
+    target_plist="$installed_app/Contents/Info.plist"
+    if [ ! -r "$target_plist" ]; then
+        printf 'install-app: existing install target directory has no readable Contents/Info.plist, refusing to overwrite\n' >&2
+        exit 1
+    fi
+    if ! target_bid="$(plutil -extract CFBundleIdentifier raw -o - "$target_plist" 2>"$work_tmp/plutil.err")"; then
+        printf 'install-app: cannot extract bundle identifier from existing install target\n' >&2
+        cat "$work_tmp/plutil.err" >&2
+        exit 1
+    fi
+    if ! target_exe="$(plutil -extract CFBundleExecutable raw -o - "$target_plist" 2>"$work_tmp/plutil-exe.err")"; then
+        printf 'install-app: cannot extract bundle executable from existing install target\n' >&2
+        cat "$work_tmp/plutil-exe.err" >&2
+        exit 1
+    fi
+    if [ "$target_bid" != "local.lovelife.desktop" ] || [ "$target_exe" != "LoveLifeDesktop" ]; then
+        printf 'install-app: existing install target is not a LoveLife.app bundle, refusing to overwrite\n' >&2
+        exit 1
+    fi
+fi
 if [ -e "$desktop_dir" ] && [ ! -d "$desktop_dir" ]; then
     printf 'install-app: desktop dir exists but is not a directory\n' >&2
     exit 1
@@ -348,7 +390,10 @@ backup_dir=""
 run_or_fail "clean staging dir" rm -rf "$tmp_stage"
 tmp_stage=""
 
-installed_app_phys="$(cd "$installed_app" && pwd -P)"
+if ! installed_app_phys="$(cd "$installed_app" 2>/dev/null && pwd -P)"; then
+    printf 'install-app: cannot resolve physical path of installed app\n' >&2
+    exit 1
+fi
 
 run_or_fail "mkdir desktop dir" mkdir -p "$desktop_dir"
 tmp_desk="$(mktemp_or_die "create desktop tmp dir" "$desktop_dir/.lovelife-install.XXXXXX")"
@@ -371,5 +416,9 @@ run_or_fail "install desktop alias" mv -f "$tmp_desk/爱生活" "$desktop_entry"
 run_or_fail "clean desktop temp" rm -rf "$tmp_desk"
 tmp_desk=""
 
-desktop_entry_phys="$(cd "$desktop_dir" && pwd -P)/爱生活"
+if ! desktop_dir_phys="$(cd "$desktop_dir" 2>/dev/null && pwd -P)"; then
+    printf 'install-app: cannot resolve physical path of desktop directory\n' >&2
+    exit 1
+fi
+desktop_entry_phys="$desktop_dir_phys/爱生活"
 printf '%s\n%s\n' "$installed_app_phys" "$desktop_entry_phys"
