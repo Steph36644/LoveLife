@@ -62,6 +62,33 @@ extension PlannerService {
             snapshots.append(row)
         }
 
+        let deletingSet = Set(uniqueIDs)
+        let goalActions = try store.fetchTasksWithWeekGoalIDs(uniqueIDs)
+            .filter { !deletingSet.contains($0.id) }
+            .sorted { $0.id < $1.id }
+        if !goalActions.isEmpty {
+            try store.clearWeekGoalLinks(taskIDs: goalActions.map(\.id))
+            for action in goalActions {
+                try store.insertEvent(
+                    taskID: action.id, occurredAt: now, kind: "goal_changed",
+                    oldValue: action.weekGoalID.map(String.init), newValue: nil
+                )
+            }
+        }
+
+        let subtasks = try store.fetchTasksWithParentIDs(uniqueIDs)
+            .filter { !deletingSet.contains($0.id) }
+            .sorted { $0.id < $1.id }
+        if !subtasks.isEmpty {
+            try store.clearParentLinks(taskIDs: subtasks.map(\.id))
+            for subtask in subtasks {
+                try store.insertEvent(
+                    taskID: subtask.id, occurredAt: now, kind: "parent_changed",
+                    oldValue: subtask.parentTaskID.map(String.init), newValue: nil
+                )
+            }
+        }
+
         try store.deleteTaskEvents(taskIDs: uniqueIDs)
         try store.deleteTaskRows(ids: uniqueIDs)
         return snapshots

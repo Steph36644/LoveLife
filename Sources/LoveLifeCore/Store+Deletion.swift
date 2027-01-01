@@ -59,6 +59,42 @@ extension SQLiteStore {
         }
         guard totalChanges == ids.count else { throw PlannerError.storageUnavailable }
     }
+
+    internal func fetchTasksWithWeekGoalIDs(_ goalIDs: [Int64]) throws -> [TaskRecord] {
+        guard !goalIDs.isEmpty else { return [] }
+        var result: [TaskRecord] = []
+        for chunk in llBatchChunks(goalIDs) {
+            let sql = "SELECT \(SQLiteStore.taskSelectColumns) FROM tasks WHERE week_goal_id IN (\(llBatchPlaceholders(chunk.count))) ORDER BY id ASC"
+            result.append(contentsOf: try selectBatchTasks(sql: sql, chunk: chunk))
+        }
+        return result
+    }
+
+    internal func fetchTasksWithParentIDs(_ parentIDs: [Int64]) throws -> [TaskRecord] {
+        guard !parentIDs.isEmpty else { return [] }
+        var result: [TaskRecord] = []
+        for chunk in llBatchChunks(parentIDs) {
+            let sql = "SELECT \(SQLiteStore.taskSelectColumns) FROM tasks WHERE parent_task_id IN (\(llBatchPlaceholders(chunk.count))) ORDER BY id ASC"
+            result.append(contentsOf: try selectBatchTasks(sql: sql, chunk: chunk))
+        }
+        return result
+    }
+
+    internal func clearWeekGoalLinks(taskIDs: [Int64]) throws {
+        guard !taskIDs.isEmpty else { return }
+        for chunk in llBatchChunks(taskIDs) {
+            let sql = "UPDATE tasks SET week_goal_id = NULL, revision = revision + 1 WHERE id IN (\(llBatchPlaceholders(chunk.count)))"
+            _ = try executeBatchWrite(sql: sql, chunk: chunk)
+        }
+    }
+
+    internal func clearParentLinks(taskIDs: [Int64]) throws {
+        guard !taskIDs.isEmpty else { return }
+        for chunk in llBatchChunks(taskIDs) {
+            let sql = "UPDATE tasks SET parent_task_id = NULL, revision = revision + 1 WHERE id IN (\(llBatchPlaceholders(chunk.count)))"
+            _ = try executeBatchWrite(sql: sql, chunk: chunk)
+        }
+    }
 }
 
 private func llBatchChunks(_ ids: [Int64]) -> [[Int64]] {
