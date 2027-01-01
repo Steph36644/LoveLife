@@ -532,12 +532,12 @@ TDD 各循环红→绿实测摘要（退出码均为 1 的红记录）：
 ### 8.4 停止点：提交 Draft PR 后立即停止（不合并、不关单）
 
 - [x] 再次运行 `swift build && swift test && Scripts/check.sh` 与 `Scripts/build-app.sh` 确认全绿；确认 `git status --short` 干净、`git diff --check` 与 `git diff --cached --check` 无输出、改动全在 9 文件白名单内（交付前最后一次全量门禁已实测通过）。
-- [ ] push 当前任务分支并创建 **Draft PR**（仅本 Task 8 允许 push 与建 Draft PR）：
+- [x] push 当前任务分支并创建 **Draft PR**（仅本 Task 8 允许 push 与建 Draft PR；已创建 Draft PR https://github.com/Steph36644/LoveLife/pull/22 ，base `main`，标题与 `Closes #18` 已核对）：
   - 标题固定：`LL #18｜桌面一键启动图标与应用图标设计`；正文按 `.github/pull_request_template.md`，**单独一行** `Closes #18`。
   - `## 变更`：9 个白名单文件改动摘要、非美术范围说明（图标美术由主人 Figma 后补，当前 `Assets/Icon/AppIcon-1024.png` 为临时占位图，主人可决定先合并管线后换图或等 Figma 素材替换后一并合并）、经典 Finder 替身与 `/Applications` 默认位置选择理由（附 AppleScript 挂起、`bookmarkData` 文本编辑器打开等实测对比，`open`/LaunchServices 已验证与物理双击已验证分开陈述）。
   - `## 验收与测试`：逐项对照 Issue #18 验收清单与 `AC18-01`–`AC18-06` 如实标注（含主人拍板的验收第 3 条口径选项 1 或 2），粘贴 `swift build`、`swift test`、`Scripts/build-app.sh`、`Scripts/check.sh`（`80` 的 7 个测试函数全绿）与 README 沙箱实跑结果；验收第 3 条若主人未拍板则该项保持未勾选并明确写原因。
   - `## 界面实际效果`：列出上面 5 张真实截图（脱敏、隔离库虚构数据）与存放位置/已附说明，标明每张是真实桌面还是沙箱路径、是物理双击还是 `open -n --env` 启动；示意图不冒充实测图。
   - `## 文档偏差说明`（正文新增该小节）：写明取消程序绘制脚本与 `--concept` 接口改纯资产输入槽、当前 `Assets/Icon/AppIcon-1024.png` 为临时占位图（单色 teal 圆角方块，非最终美术），主人 Figma 导出覆盖后重打包/重装即更新图标；安装脚本参数、替身与测试安全契约不变。
   - `## 风险`：ad-hoc 本机签名无分发公证、Carbon API deprecated 但当前系统导出且已实测、`is-alias` 处理悬空替身、`open` 隔离启动必须 `-n --env`、Core 无删除任务接口故默认库写入按主人拍板选项执行、非 admin `/Applications` 不可写时提示 `--dest-dir "$HOME/Applications"`、测试桌面会短暂激活窗口抢焦点。
-- [ ] 核对 PR 存在且远端提交哈希与本地门禁通过提交一致；向协调者报告后由 Siri 推进工单 `In Review` 与集中代码审阅。
+- [x] 核对 PR 存在且远端提交哈希与本地门禁通过提交一致（GitHub 报告 `MERGEABLE` / `CLEAN`；主线在开工后合入了 #20 至 `cafe32b`，按指令未擅自 rebase 或合并主线，由 Siri 协调合并先后）；工单 `In Review` 标签流转与集中代码审阅交协调者 Siri 处理。
 - [ ] Worker 发送 `worker_done` 汇报 PR URL、提交哈希、测试结果摘要、截图路径列表与主人待确认/未验证项后**立即停止**——不合并、不关单、不清理 Worktree，保留会话等待返修。
