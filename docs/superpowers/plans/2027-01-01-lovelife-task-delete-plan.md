@@ -1,6 +1,6 @@
 # LoveLife 任务删除 TDD 实施计划（LL #20）
 
-> 2027-01-01 起草 · 路径 B · 2027-01-01 经审阅由 Siri 定稿（`230b1fc`）并完成 TDD 实现与桌面实测 · 当前状态：**已实现并提交 [Draft PR #21](https://github.com/Steph36644/LoveLife/pull/21)（待集中代码审阅与负责人合并决定；实现与偏差记录见文末）**。
+> 2027-01-01 起草 · 路径 B · 2027-01-01 经审阅由 Siri 定稿（`230b1fc`）并完成 TDD 实现与桌面实测 · 当前状态：**集中代码审阅已通过（建议合并，0 Blocker / 0 Important），Draft PR #21 待负责人决定合并（实现与偏差记录见文末）**。
 >
 > **For agentic workers:** 本计划供实现阶段（发回本对话同一 Worktree/分支后）由本任务执行者按 Task 顺序 TDD 执行。Steps 使用 `- [ ]` 勾选跟踪。每个 Task 必须严格红→绿，先写失败测试、运行记录失败证据、再写最小实现转绿，禁止先写实现再补测试。
 >
@@ -658,7 +658,7 @@ printf 'LOVELIFE_DATA_DIR=%s\nSHOT_DIR=%s\n' "$LOVELIFE_DATA_DIR" "$SHOT_DIR"
 
 ### - [x] Step 7.2：详情面板确认弹窗与「取消」路径
 
-- [x] 选中「虚构-日计划待删」打开详情面板，确认底部（`historySection`「历史记录」之后）出现独立「删除任务」区与红色「删除任务…」按钮，且上方「状态与时间」区有「取消任务」按钮可区分。
+- [x] 选中任务打开详情面板（Worker 实测用工具栏「显示详情」选中首项收集箱任务「虚构-收集箱待删」任务 #1，而非原示例文案中的「虚构-日计划待删」；协调者独立复验亦覆盖了详情选中项的删除与另一剩余项的取消保留），确认底部（`historySection`「历史记录」之后）出现独立「删除任务」区与红色「删除任务…」按钮，且上方「状态与时间」区有「取消任务」按钮可区分。
 - [x] 点「删除任务…」，确认弹出标题为「永久删除这个任务？」的确认对话框，正文含「永久删除后不可恢复（取消任务仍会保留记录）」，按钮为「永久删除」（红）与「取消」。重新取确认弹窗窗口 ID 赋给 `$WIN_ID`，立即用非交互命令 `screencapture -l "$WIN_ID" "$SHOT_DIR/task-delete-confirm.png"`（或用弹窗屏幕区域 `screencapture -R<x,y,w,h> "$SHOT_DIR/task-delete-confirm.png"`）截取弹窗，避免点选式 `-W` 挂起。
 - [x] 点「取消」（另一次也可按 Esc 核对）：弹窗关闭，详情仍显示原任务 `任务 #N`，列表项仍在；CLI `.build/debug/lovelife --json task <该ID>` 退出码 0 且标题不变。验证「打开弹窗与取消全程零删除」。
 - [ ] 若标题/备注有未保存草稿测试（可选）：确认取消删除不影响草稿状态。（未单独自动化勾选：本次已实测无草稿时「取消」后任务与选中详情原样保留；带未保存标题草稿的取消分支留作人工补充项。）
@@ -672,7 +672,7 @@ printf 'LOVELIFE_DATA_DIR=%s\nSHOT_DIR=%s\n' "$LOVELIFE_DATA_DIR" "$SHOT_DIR"
 ### - [x] Step 7.4：已归档清单视图只读核对、重启一致与截图检查
 
 - [x] 切到「虚构归档清单」（此时 `store.selection` 为该已归档清单的 `.list(id)`，`isReadOnly == true`，即当前处于已归档清单视图）：打开其中任务详情，确认详情面板「删除任务…」按钮呈禁用状态（与详情现有 `isReadOnly` 口径一致）。重取主窗口 `$WIN_ID` 用非交互 `screencapture -l "$WIN_ID"` 记录 `"$SHOT_DIR/task-delete-archived-disabled.png"`。
-- [x] 退出桌面 App，用同一 `LOVELIFE_DATA_DIR` 重启 App 并刷新：已删任务未复活，保留任务与关联解除结果与 CLI `list` 完全一致。
+- [x] 退出桌面 App，用同一 `LOVELIFE_DATA_DIR` 重启 App 并刷新：已删任务未复活，保留任务与关联解除结果与 CLI `list` 完全一致。协调者已独立补测退出重开 App 刷新（真实退出测试 App 后用同一 `LOVELIFE_DATA_DIR` 重启并刷新，核对剩余项与已删 ID 仍为 `not_found`、桌面显示剩余项一致）。
 - [x] 核对所有截图（`task-delete-before.png`、`task-delete-confirm.png`、`task-delete-after.png`、可选 `task-delete-archived-disabled.png`）只含虚构数据且无敏感信息，确认截图文件位于仓库外 `$SHOT_DIR`，**绝不 `git add` 截图或 `.sqlite`**。关闭本次测试 App。
 
 ---
@@ -714,7 +714,9 @@ git diff --cached --check
    - `## 界面实际效果`：附 Step 7 的确认弹窗截图与删除后效果截图（可用 `gh` 上传图片或在 PR 正文中插入 GitHub 图片链接；若因环境限制只能在本地查看，注明 `$SHOT_DIR` 下的精确文件名与人工复核步骤，但优先附真实截图供审阅）。**不提交图片到 Git 仓库本身。**
    - `## 风险`：物理删除不可恢复、无 `expectedRevision` 参数、旧备份恢复可带回已删任务等已知边界。
 
-### - [ ] Step 8.4：Worker 最终停止点（严格停止）
+### - [x] Step 8.4：Worker 最终停止点（严格停止）
+
+> 勾选说明（纯文档收尾补注）：本步属于 Worker 交接停止动作，不涉及合并后才做的步骤；已在完成最终 push 与 PR #21 正文更新后勾选，随即发送本 Dispatch 唯一一次 `worker_done` 并停止（全程保持 Draft、不合并、不关单）。
 
 完成 Draft PR 后，Worker **立即停止**，遵守以下红线：
 - **不合并** PR、**不开启 auto-merge**、**不把 Draft 转 Ready for review**（转 Ready 与 Squash and merge 只能由协调者或负责人按根 `AGENTS.md` 在负责人同意后执行）。
@@ -736,7 +738,7 @@ git diff --cached --check
 
 ### 真实桌面 GUI 实测结果（隔离临时库 + AX 驱动 + 非交互截图）
 
-- 环境确认：`AXIsProcessTrusted() == true`、`CGPreflightScreenCaptureAccess() == true`。全程使用 `mktemp -d /tmp/ll20-gui-data-XXXXXX` 隔离 `LOVELIFE_DATA_DIR` 与虚构数据，未打开或写入默认日常库。运行的是本 Worktree `Scripts/build-app.sh` 产出的 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop`。
+- 环境确认：`AXIsProcessTrusted() == true`、`CGPreflightScreenCaptureAccess() == true`。全程使用 `mktemp -d`（仓库外隔离临时目录） 隔离 `LOVELIFE_DATA_DIR` 与虚构数据，未打开或写入默认日常库。运行的是本 Worktree `Scripts/build-app.sh` 产出的 `.build/LoveLife.app/Contents/MacOS/LoveLifeDesktop`。
 - 用 Swift ApplicationServices 驱动（`AXPress`、`AXSelected`、`CGEvent` 滚轮与 `CGEventSource(stateID: .hidSystemState)`），单进程连续执行完整交互：
   1. 收集箱初始 3 项未分类任务（侧栏徽标 3），打开 `任务 #1`（`虚构-收集箱待删`）详情。点「删除任务…」弹出「永久删除这个任务？」对话框并截图 `01-delete-confirm-dialog.png`。
   2. 点「取消」：弹窗关闭，详情 `任务 #1` 与列表行仍在，CLI `task 1` exit 0。
@@ -744,12 +746,13 @@ git diff --cached --check
   4. 用 CLI `delete 2` 删除 `虚构-收集箱保留` 后，桌面点工具栏「刷新」：UI 中 `虚构-收集箱保留` 消失，收集箱变为「1 项未分类任务」（仅剩 `id=3`），与 CLI 一致。截图 `03-cli-delete-sync.png`。
   5. 勾选「显示已归档」并进入已归档清单 `虚构归档清单（已归档）`：详情 `任务 #4` 中「删除任务…」按钮经 AX 读取 `AXEnabled=false`（禁用），再次复核确认 `enabled=false`。截图 `04-archived-readonly.png`。
   6. 完全退出本次测试桌面进程后，用独立 CLI 重读同一隔离库：`list` 仅剩 `id=[4,3]`、`inbox` 仅剩 `[3]`，`task 1`/`task 2` 均 exit 2 `not_found`（stdout 0 字节），已删任务未复活。测试桌面进程已终止，无本 Worktree 测试 App 后台残留；其他会话既有的 `LoveLifeDesktop` 进程未做任何触碰。
-- 截图目录（仓库外，不入 Git，供 Siri 查验上传附 PR）：`/tmp/ll-20-screenshots/01-delete-confirm-dialog.png`、`02-after-delete.png`、`03-cli-delete-sync.png`、`04-archived-readonly.png`。四张均已逐张人工读图确认非空、非全黑、只含虚构数据。
+- 截图附件说明：Worker 初次实测截图保存在仓库外临时目录并已逐张读图确认非空、非全黑、只含虚构数据；最终干净真实桌面截图已由协调者以无系统写作工具浮窗版本重截并附于跟踪事项（截图附件见跟踪事项，截图不入 Git，本文不写本机绝对路径）。
 
 ### 与原计划的偏差及原因（无接口/代码语义实质偏差）
 
 - **代码与接口零实质偏差**：Core `deleteTask`/`deleteTaskIn` 签名与事务步骤、`Store+Deletion` 两条 SQL 签名与参数绑定、18 个 `PlannerError` 不变、CLI `delete` 参数白名单/`TaskRecord` 快照 JSON/单空格文本、桌面 `PlannerStore.deleteTask`（自管 `isBusy` 不嵌套 `runMutation`、按需 `await selectTask(nil)` 后 `await refresh()`）与 `TaskDetailView` 弹窗 guard 均与定稿逐字一致。`Package.swift`、Schema、`TaskRowView.swift`、既有测试与脚本均零改动。
-- **截图文件名与位置偏差**：原计划 Task 7 示例文件名（`$SHOT_DIR/task-delete-*.png`）按派工要求统一改为任务书指定的固定仓库外路径 `/tmp/ll-20-screenshots/` 下 `01-delete-confirm-dialog.png`、`02-after-delete.png`、`03-cli-delete-sync.png`、`04-archived-readonly.png`；`01` 弹窗图本身已包含删除前收集箱 3 项与任务行上下文，故未另存单独的 before 图。
+- **截图呈现与路径说明**：原计划 Task 7 中的 `$SHOT_DIR/task-delete-*.png` 为仓库外临时目录示例；最终交付采用协调者重截的干净真实桌面截图并附于跟踪事项（截图附件见跟踪事项），本 PR 与 Git 仓库均不存二进制截图文件。确认弹窗截图本身已包含删除前列表与计数上下文。
 - **GUI 操作驱动方式差异（非产品行为差异）**：辅助坐标鼠标点击行文本未触发 `TaskRowView.onTapGesture`，因此选中首个任务改用原生工具栏「显示详情」按钮 `AXPress`（其业务动作即 `store.selectTask(firstVisibleTaskID)`，选中 `任务 #1`）、侧栏切换用 `AXRow` 的 `AXSelected` 原生选中，工具栏刷新用 `刷新` 按钮 `AXPress`（计划允许点刷新替代 ⌘R）；截图统一用非交互 `screencapture -x -R<主窗口区域>`（01–03）与 `screencapture -x -l <主窗口ID>`（04）。过程说明：首次 `nohup &` 启动的测试桌面进程在跨命令间隔被会话回收终止导致第一次弹窗会话中断，改用持久后台任务运行并在单个 Swift 驱动进程内连续跑完取消与删除全链路后全部一次通过；`04` 用 `-l` 重截以保证不含其他遮挡窗口。
 - **唯一未勾选的可选子项**：`Task 7 Step 7.2` 的「带未保存标题/备注草稿时取消删除草稿保持」可选子项保持 `- [ ]`，其余所有必做验收项均已实测通过。
-- Step 8.1–8.3（偏差回写、本地提交、Draft PR #21 创建与推送）已完成；Step 8.4 于发送 `worker_done` 时执行，保留未勾选直至交接动作发出。
+- Step 8.1–8.4 均已完成（Step 8.4 属交接停止项而非合并后步骤：在最终 push 与 PR #21 正文更新完成后发送本 Dispatch 唯一一次 `worker_done` 并停止）。
+- **集中代码审阅与协调者独立复验补充**：集中代码审阅结论为建议合并（0 Blocker、0 Important）。Worker 阶段「勾选行」示例名写的是「虚构-日计划待删」，实际 Worker 实测通过工具栏「显示详情」选中的是收集箱首项任务 #1（`虚构-收集箱待删`）；协调者复验进一步覆盖了详情选中项的删除与另一剩余项的取消保留，并独立验证了退出重开 App 刷新持久化与归档只读禁用，全部通过。截图由协调者重截干净无系统浮窗版本附于跟踪事项（截图附件见跟踪事项）。

@@ -1,6 +1,6 @@
 # LoveLife 任务删除功能设计（LL #20）
 
-> 2027-01-01 起草 · 路径 B（先建工单 #20 后补设计）· 2027-01-01 经审阅由 Siri 定稿（`230b1fc`）并完成 TDD 实现 · 当前状态：**已实现并提交 [Draft PR #21](https://github.com/Steph36644/LoveLife/pull/21)（待集中代码审阅与负责人合并决定；实现与偏差记录见文末）**。
+> 2027-01-01 起草 · 路径 B（先建工单 #20 后补设计）· 2027-01-01 经审阅由 Siri 定稿（`230b1fc`）并完成 TDD 实现 · 当前状态：**集中代码审阅已通过（建议合并，0 Blocker / 0 Important），[Draft PR #21](https://github.com/Steph36644/LoveLife/pull/21) 待负责人决定合并（实现与偏差记录见文末）**。
 >
 > 工单：[Steph36644/LoveLife#20](https://github.com/Steph36644/LoveLife/issues/20)（`LL #20｜任务删除功能与测试数据清理`）
 >
@@ -158,7 +158,7 @@ extension PlannerService {
 - `deleteTask` 是 `public actor PlannerService` 上的同步 `throws` 方法（与 `complete(id:)`、`setParent` 等完全一致），跨 actor 调用方以 `try await service.deleteTask(id: id)` 调用；标 `@discardableResult` 方便清理测试循环中不写 `_ =`（也允许写 `_ =`）。
 - 返回值为**删除提交前、解除关联前**读出的完整 `TaskRecord` 快照（`requireTask` 在步骤 1 读出，此后不再重读被删行）。快照的 `revision` 保持被删任务删除前的 `revision`（被删任务自身不执行 `revision + 1`）。
 - `deleteTaskIn` 标 `internal`（不用 `private`，符合跨文件 `...In` 调用约定），参数顺序 `(store:calendar:now:id:)` 与任务书给定一致。其中 `now` 用于写入其他存活任务的 `goal_changed`/`parent_changed` 事件 `occurredAt`；`calendar` 在当前规则下无需计算日期，Swift 对未使用的函数参数不产生编译警告，签名保留与 `rescheduleIn`/`completeIn` 家族一致。
-- 不为 `deleteTask` 增加 `expectedRevision` 或 `cascade` 参数：单任务删除以显式 ID 定向，返回快照已足够桌面提示「已删除：标题」。桌面确认弹窗打开期间若另一进程改了同一任务标题属于单人桌面极低概率场景，列入 §9 已知限制。
+- 不为 `deleteTask` 增加 `expectedRevision` 或 `cascade` 参数：单任务删除以显式 ID 定向，返回快照供调用方核对被删对象；桌面删除成功后关闭详情（若删的是当前选中项）并刷新列表。桌面确认弹窗打开期间若另一进程改了同一任务标题属于单人桌面极低概率场景，列入 §9 已知限制。
 
 ### 4.2 存储层 SQL 组织（`Store+Deletion.swift`）
 
@@ -444,7 +444,7 @@ func deleteTask(id: Int64) async -> Bool {
 ## 9. 风险与限制
 
 - **不可撤销性**：物理删除无应用内 undo；如误删只能手工用删除前创建的本地备份执行既有「从备份恢复」（会覆盖回备份时点）。桌面弹窗首句即明示不可恢复并提示「取消任务」可替代。
-- **无 `expectedRevision` 参数**：`deleteTask(id:)` 按调用时最新存在的行删除（与现有 `complete`/`cancel`/`setGoalIn` 等单条写方法一致不加乐观锁参数）。若桌面弹窗打开后另一进程修改了同一任务标题，弹窗仍显示打开时的旧标题，确认后删的是同一 `id` 的最新行。单人桌面场景概率极低，故不为本任务引入乐观锁参数；外部 Agent 参照 R14『提议→确认』精神先 `task` 再确认删可把窗口缩到最小。
+- **无 `expectedRevision` 参数**：`deleteTask(id:)` 按调用时最新存在的行删除（与现有 `complete`/`cancel`/`setGoalIn` 等单条写方法一致不加乐观锁参数）。若桌面弹窗打开后另一进程修改了同一任务标题，确认后删的是同一 `id` 的最新行——弹窗正文为固定说明、不含动态标题，执行闭包始终针对当前详情展示的任务 ID。单人桌面场景概率极低，故不为本任务引入乐观锁参数；外部 Agent 参照 R14『提议→确认』精神先 `task` 再确认删可把窗口缩到最小。
 - **历史 `oldValue` 中的已删 ID 文本**：存活任务的 `goal_changed`/`parent_changed` 历史里保留 `"12"` 这类纯文本 ID，后续若 `AUTOINCREMENT` 保证不复用 ID，该字符串不会指向新任务；UI 仅显示 `#12`，不触发按 ID 查询。
 - **测试清理对并发写入的边界**：测试清理脚本只删除自己收集到的 ID 列表（先读后删或先记录 add 返回 ID），不要按标题模糊删全库，避免误删并发产生的真实同名任务。
 - **GUI 截图环境依赖**：若实现交付时会话仍锁屏或无屏幕录制权限，须在 Draft PR「验收与测试」如实写明桌面人工点击与截图未执行，不得伪造，等待负责人/协调者在解锁会话补验（沿用现有 roadmap 中 T5/T7 GUI 待补验的如实口径）。
@@ -455,5 +455,5 @@ func deleteTask(id: Int64) async -> Bool {
 
 - **实现结果与定稿零实质偏差**：公开签名 `@discardableResult public func deleteTask(id: Int64) throws -> TaskRecord`、`internal func deleteTaskIn(store:calendar:now:id:)`、`Store+Deletion` 的 `deleteTaskEvents`/`deleteTaskRow` 签名与执行顺序、自动置 NULL + `revision +1` + `goal_changed`/`parent_changed` 事件规则（同一行双重关联 `revision +2` 两条事件按 goal→parent 顺序）、不扩展 `applyBatch`、不改 schema v2 与 18 个 `PlannerError`、CLI 快照 JSON 与单空格 `已删除 #<id> <title>`、桌面详情单入口与弹窗 guard、`PlannerStore.deleteTask` 的 `selectTask(nil)` 清理均按本设计实现并通过测试。
 - **测试与门禁实测**：严格按计划红→绿推进。Cycle 1 编译红（缺 `deleteTask` 成员，exit 1）→ 5 测绿；Cycle 2 运行期红（测试 3 因 `week_goal_id` 外键抛 `storageUnavailable`；测试 9 前半段回滚断言全过、在 DROP TRIGGER 后重删时同样因未解除 goal 关联抛 `storageUnavailable` 而首跑红，比原预估「可能首跑即绿」更强）→ 7 测绿、全量 59 项绿；Cycle 3 测试 4/5/10 因 `parent_task_id` 外键抛 `storageUnavailable` 红 → 10 测全绿、全量 `swift test` **62 项全绿**。CLI 脚本 `85-task-delete.sh` 先红（`--help` grep 失败 exit 1，直接 `delete` 返回 exit 2 `usage`）后绿，`70` 与全部既有脚本零改动通过。最终 `swift build`、`swift test`、`Scripts/check.sh`、`swift build --product LoveLifeDesktop`、`Scripts/build-app.sh`、`git diff --check` 全部 exit 0。
-- **桌面 GUI 实测**：在解锁且 AX/屏幕录制权限具备的会话中，用隔离 `mktemp` 临时库真实运行打包后的桌面 App，通过 AX API 驱动验证：确认弹窗标题/文案/双按钮符合设计；「取消」后任务与详情原样保留（CLI `task` 可读）；「永久删除」后列表行消失、Inspector 关闭不残留旧详情、收集箱计数与徽标 3→2、CLI 返回 `not_found` exit 2；CLI 另删一条后桌面刷新同步消失（计数 2→1）；已归档清单视图下「删除任务…」按钮 `AXEnabled=false`；退出测试 App 后独立 CLI 重读已删 ID 未复活。测试进程已全部退出，未触碰默认日常库或其他会话进程。真实截图 4 张位于仓库外 `/tmp/ll-20-screenshots/01-delete-confirm-dialog.png`、`02-after-delete.png`、`03-cli-delete-sync.png`、`04-archived-readonly.png`，不入 Git。
-- **已知非代码差异**：截图路径/文件名采用任务书指定的 `/tmp/ll-20-screenshots/` 固定名称而非计划中 `$SHOT_DIR/task-delete-*.png` 示例名；GUI 选中首个任务与刷新分别通过工具栏「显示详情」「刷新」按钮的 AXPress 驱动（业务调用完全相同）；可选子项「带未保存标题草稿时取消删除」未单独自动化勾选（已在计划中保持未勾选）。详细命令输出与逐 Step 记录见配套计划「实现与偏差记录」。
+- **桌面 GUI 实测**：在解锁且 AX/屏幕录制权限具备的会话中，用隔离 `mktemp` 临时库真实运行打包后的桌面 App，通过 AX API 驱动验证：确认弹窗标题/文案/双按钮符合设计；「取消」后任务与详情原样保留（CLI `task` 可读）；「永久删除」后列表行消失、Inspector 关闭不残留旧详情、收集箱计数与徽标 3→2、CLI 返回 `not_found` exit 2；CLI 另删一条后桌面刷新同步消失（计数 2→1）；已归档清单视图下「删除任务…」按钮 `AXEnabled=false`；退出测试 App 后独立 CLI 重读已删 ID 未复活。测试进程已全部退出，未触碰默认日常库或其他会话进程。截图不入 Git，最终干净真实桌面截图由协调者重截并附于跟踪事项（截图附件见跟踪事项）。协调者另独立复验了取消保留、确认删除、CLI 同步、退出重开 App 持久化与归档只读禁用，全部通过。
+- **已知非代码差异**：最终截图采用协调者重截的无系统浮窗版本并附于跟踪事项（截图附件见跟踪事项，不在本文写本机绝对路径），未另存单独 before 图；GUI 选中首个任务与刷新分别通过工具栏「显示详情」「刷新」按钮的 AXPress 驱动（业务调用完全相同）；可选子项「带未保存标题草稿时取消删除」未单独自动化勾选（已在计划中保持未勾选）。详细命令输出与逐 Step 记录见配套计划「实现与偏差记录」。
