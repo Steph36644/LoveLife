@@ -13,7 +13,7 @@
 
 - 已在 macOS 27.3（26C62）隔离临时库与虚构任务上完成根因实机复现，截图与证据在仓库外 `/tmp/ll23-doc-repro/evidence/`（根因结论详见设计文档 §3）。
 - 基线 `swift build`、`swift test`、`Scripts/build-app.sh`、`Scripts/check.sh` 均通过；本阶段基线 `swift test` 实测 `Test run with 62 tests passed`。
-- 本文全部 Core 接口、SQL helper、16 个测试完整源码、`90` CLI 脚本与桌面 6 个文件的改动代码，都已在仓库外 `/tmp` 临时副本/临时 SwiftPM 包中做过预验证（详见设计文档 §9.1「仓库外预验证结果」与本文 Interfaces 注记）：Core 16 测试在最终实现上实测全绿；Cycle 2 最小实现下测试 1/4/5 与 6 个多选测试绿、测试 2/3/7 精确以 `Caught error: storageUnavailable` 失败；`90` 在模拟新 CLI 契约（复用真实 Core 实现）下 exit 0 全绿、在基线 `lovelife` 下 exit 1 红；仅改 1 行的 `85` 在同一模拟新契约下 exit 0 全绿（本轮另在 `90` 的 `usage` 矩阵新增一行纯参数负例 `expect_err 2 usage delete 1 --fields id`，只测参数白名单、不改 Core 与测试数，由第二阶段 Task 6 实测）；完整 `LoveLifeDesktop`（含本文全部桌面改动代码）在 `/tmp` 完整 `swift build --product LoveLifeDesktop` 实测 **exit 0** 编译链接通过。
+- 本文全部 Core 接口、SQL helper、16 个测试完整源码、`90` CLI 脚本与桌面 6 个文件的改动代码，都已在仓库外 `/tmp` 临时副本/临时 SwiftPM 包中做过预验证（详见设计文档 §9.1「仓库外预验证结果」与本文 Interfaces 注记）：Core 16 测试在最终实现上实测全绿；Cycle 2 最小实现下测试 1/4/5 与 6 个多选测试绿、测试 2/3/7 精确以 `Caught error: storageUnavailable` 失败；`90` 在模拟新 CLI 契约（复用真实 Core 实现）下 exit 0 全绿、在基线 `lovelife` 下 exit 1 红；仅改 1 行的 `85` 在同一模拟新契约下 exit 0 全绿（本轮另在 `90` 的 `usage` 矩阵新增一行纯参数负例 `expect_err 2 usage delete 1 --fields id`，只测参数白名单、不改 Core 与测试数，由第二阶段 Task 6 实测）；完整 `LoveLifeDesktop`（含本文全部桌面改动代码）在 `/tmp` 完整 `swift build --product LoveLifeDesktop` 实测 **exit 0** 编译链接通过（注：桌面整包 `/tmp` 编译通过对应修订前方案；B1–B7/R 及后续文档修订的桌面代码增量尚未重跑 Swift 编译，由第二阶段 Step 7.2 及各编译门禁实测验证）。
 - 预验证中桌面修补版 `.app` 启动到做新一轮整窗 AX 检查时，桌面会话屏幕已锁定（`CGSSessionScreenIsLocked = 1`、前置为 `loginwindow`，基线未改动 `.build/LoveLife.app` 同样如此），因此按规则未尝试解锁或向锁屏窗口注入事件；第二阶段所有 GUI 实测步骤必须先做锁屏检查（见 Task 11 Step 11.1）。
 
 ### 第二阶段开工前置门禁（必过才可动源码）
@@ -732,29 +732,31 @@ func confirmPendingDelete(items: [PendingDeleteItem]) async -> Bool {
     do {
         let deleted = try await service.deleteTasks(ids: ids)
         for item in deleted { goalTitleCache[item.id] = nil }
+        let deletedIDs = Set(deleted.map(\.id))
         let countBeforeRefresh = taskSelection.selectedIDs.count
         let refreshed = await refresh()
+        if !refreshed {
+            taskSelection.prune(keeping: taskSelection.selectedIDs.subtracting(deletedIDs))
+        }
         await reconcileListSelectionDetail(previousCount: countBeforeRefresh, reason: .afterBatchDelete)
         if !refreshed {
-            errorMessage = "删除已完成，但列表刷新失败，请按 ⌘R 重新读取最新列表（保留过期数据提示）。"
+            errorMessage = "删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。"
+            isShowingStaleData = hasVisibleCache
         }
         return true
     } catch {
         let refreshed = await refresh()
         let detailText = error.localizedDescription
         let message: String
-        if let plannerError = error as? PlannerError, case .notFound = plannerError {
-            message = refreshed
-                ? "部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：\(detailText)"
-                : "部分目标任务已不存在，本次删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：\(detailText)"
-        } else {
-            message = refreshed
-                ? "永久删除失败，本次删除未执行完成：\(detailText)"
-                : "永久删除失败，删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：\(detailText)"
-        }
         if refreshed {
+            if let plannerError = error as? PlannerError, case .notFound = plannerError {
+                message = "部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：\(detailText)"
+            } else {
+                message = "永久删除失败，本次删除未执行完成：\(detailText)"
+            }
             setError(message)
         } else {
+            message = "删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。\(error.localizedDescription)"
             errorMessage = message
         }
         return false
@@ -773,6 +775,7 @@ func refresh() async -> Bool {
     let refreshingSelection = selection
     let detailID = selectedTaskID
     let expectedDetailGeneration = detailGeneration
+    let errorAtStart = errorMessage
     if loadedSelection != refreshingSelection { isLoadingSelection = true }
     do {
         let today = await service.todayString()
@@ -830,7 +833,7 @@ func refresh() async -> Bool {
         isLoaded = true
         loadedSelection = refreshingSelection
         isLoadingSelection = false
-        errorMessage = nil
+        if errorMessage == errorAtStart { errorMessage = nil }
         isShowingStaleData = false
 
         let validIDs: Set<Int64>
@@ -853,6 +856,8 @@ func refresh() async -> Bool {
     }
 }
 ```
+
+刷新与删除结果的状态同步口径（C2 补充）：① `refresh()` 开头记录 `let errorAtStart = errorMessage`，成功路径末尾只在 `errorMessage == errorAtStart` 时清空错误（`if errorMessage == errorAtStart { errorMessage = nil }`），用意是刷新期间若刚写入了新的删除结果/失败错误，不被旧刷新的收尾无条件 `errorMessage = nil` 覆盖。② 删除已提交成功但 `refresh()` 返回 false（可能失败或被更新 generation 取代）时，先对当前 `taskSelection` 减去本次已删的 `deletedIDs`（`prune(keeping: Set<Int64>)` 参数类型匹配）剪掉已删项，再走 `.afterBatchDelete` 统一收敛，最后写「删除已完成，但列表即时刷新未完成…」到 `errorMessage` 并设置 `isShowingStaleData = hasVisibleCache`（放在收敛之后，避免收敛中的 `selectTask` 失败走 `setError` 清掉 stale 标志）。③ 删除抛错且 `!refreshed` 时文案统一为「删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。」+ `error.localizedDescription`（不武断断定是刷新失败，直接写 `errorMessage` 保留原 `isShowingStaleData`）。④ `PlannerView` 顶部 stale 横幅 `Label` 改为优先显示 `store.errorMessage`（为空才回退通用文案），因此删除失败且 stale 横幅显示时，用户能在横幅看到具体删除结果文本而非只有通用橙字（G07 一并核对）。
 
 ### 桌面视图代码基准（共用块）
 
@@ -934,7 +939,7 @@ struct TaskSelectionSummaryView: View {
 `TaskDetailView` 完整 `body` 与 `statusSection`/`deleteReasonText`（共用块）：
 
 ```swift
-// Sources/LoveLifeDesktop/TaskDetailView.swift（以下完整 body 与 statusSection/deleteReasonText 均已在仓库外完整 swift build 中编译链接通过；类内成员缩进按文件统一为 4 空格）
+// Sources/LoveLifeDesktop/TaskDetailView.swift（以下完整 body 与 statusSection/deleteReasonText 修订前版本已在仓库外完整 swift build 验证，本轮微调行由实现阶段编译门禁复验；类内成员缩进按文件统一为 4 空格）
     var body: some View {
         List {
             Group {
@@ -1242,7 +1247,7 @@ Button(store.isInspectorPresented ? "隐藏详情" : "显示详情", systemImage
 
 修饰键取值时刻与凭据规则说明（共用块）：
 
-修饰键取值时刻与凭据规则：**以 `leftMouseDown`（按下鼠标瞬间）的修饰键 flags 为准**——先按住 Shift 或 ⌘ 再点击、鼠标按下后提前松开修饰键仍按点击瞬间修饰键生效；鼠标已经按下后才临时按下 Shift 不算 Shift 点击（忽略点击后补按的修饰键）。`RowClickModifierTracker` 同时监听 `.leftMouseDown` 与 `.leftMouseUp`（本地 monitor，`addLocalMonitorForEvents` 不用全局 monitor，闭包末尾原样 `return event` 不吞事件）：`leftMouseDown` 时暂存 `pendingDownFlagsRaw` 与 `pendingDownTimestamp` 并使任何旧完成凭据失效；`leftMouseUp` 时（要求存在匹配的 down 暂存且 `up.timestamp >= pendingDownTimestamp`）生成完成凭据 `(completedTimestamp = up.timestamp, completedFlagsRaw = pendingDownFlagsRaw)` 并清空 down 暂存。`consumeClickModifiers()` 仅在 `NSApp.currentEvent?.type == .leftMouseUp` 且完成凭据存在、且 `abs(current.timestamp - completedTimestamp) <= 0.001` 时返回 flags，并在读取后立即清空凭据字段（一次物理点击最多消费一次）；此外完成凭据在生成时排入 `DispatchQueue.main.async` 同时间戳校验清理块：若本轮事件派发结束时（例如点击落在未触发行 tap 的空白/滚动条处）凭据仍未被消费，则在当前 runloop 回合末尾自动作废，因此后续对某行触发 `AXPress`（其 `currentEvent` 非本次 `leftMouseUp`）只会得到 `[]` 走纯单选，绝不继承残留 Shift/⌘。`startMonitoringIfNeeded()` 内部 `guard monitor == nil` 幂等，由 `TaskRowView` 的 `.onAppear` 调用（列表首屏渲染行时即启动监听），保证 App 冷启动后用户**第一次点击就是 Shift/⌘ 点击**也能被监听到。该凭据状态机依赖 AppKit `NSEvent` 实例与主 runloop，保留在桌面 `TaskRowView.swift` 私有类中，不新增第 17 个 Swift 测试名，由计划 G38（冷启动首次 Shift 点击 + 未触发 tap 点击后 `AXPress`）与 G21b（早松修饰键）用真实事件验收。
+修饰键取值时刻与凭据规则：**以 `leftMouseDown`（按下鼠标瞬间）的修饰键 flags 为准**——先按住 Shift 或 ⌘ 再点击、鼠标按下后提前松开修饰键仍按点击瞬间修饰键生效；鼠标已经按下后才临时按下 Shift 不算 Shift 点击（忽略点击后补按的修饰键）。`RowClickModifierTracker` 同时监听 `.leftMouseDown` 与 `.leftMouseUp`（本地 monitor，`addLocalMonitorForEvents` 不用全局 monitor，闭包末尾原样 `return event` 不吞事件）：`leftMouseDown` 时暂存 `pendingDownFlagsRaw` 与 `pendingDownTimestamp` 并使任何旧完成凭据失效；`leftMouseUp` 时（要求存在匹配的 down 暂存且 `up.timestamp >= pendingDownTimestamp`）生成完成凭据 `(completedTimestamp = up.timestamp, completedFlagsRaw = pendingDownFlagsRaw)` 并清空 down 暂存。`consumeClickModifiers()` 仅在 `NSApp.currentEvent?.type == .leftMouseUp` 且完成凭据存在、且 `abs(current.timestamp - completedTimestamp) <= 0.001` 时返回 flags，并在读取后立即清空凭据字段（一次物理点击最多消费一次）；此外完成凭据在生成时排入 `Task { @MainActor ... }` 同时间戳校验清理任务：若本轮 runloop 事件同步派发阶段结束时（例如点击落在未触发行 tap 的空白/滚动条处）凭据仍未被消费，该 `@MainActor` 任务执行时按时间戳匹配自动作废，因此后续对某行触发无障碍动作（其 `currentEvent` 非本次 `leftMouseUp`）只会得到 `[]` 走纯单选，绝不继承残留 Shift/⌘。`startMonitoringIfNeeded()` 内部 `guard monitor == nil` 幂等，由 `TaskRowView` 的 `.onAppear` 调用（列表首屏渲染行时即启动监听），保证 App 冷启动后用户**第一次点击就是 Shift/⌘ 点击**也能被监听到。该凭据状态机依赖 AppKit `NSEvent` 实例与主 runloop，保留在桌面 `TaskRowView.swift` 私有类中，不新增第 17 个 Swift 测试名，由计划 G38（冷启动首次 Shift 点击 + 未触发 tap 点击后无障碍动作路径）与 G21b（早松修饰键）用真实事件验收。风险注记：本凭据机制依赖 `onTapGesture` 在 mouseUp 同一 runloop 事件派发内同步消费；若第二阶段 G21/G38 实测发现 `onTapGesture` 异步到下一 runloop 导致真实 Shift 点击取空，Worker 须立即 `send` 报告 Siri 调整凭据生命周期，不得放宽断言硬凑通过。
 
 `TaskRowView.swift` 文件内私有 `RowClickModifierTracker` 与 `RowContextBridge`（共用块）：
 
@@ -1292,11 +1297,9 @@ private final class RowClickModifierTracker {
         completedFlagsRaw = pendingDownFlagsRaw
         hasCompletedReceipt = true
         let stamp = completedTimestamp
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.hasCompletedReceipt, self.completedTimestamp == stamp else { return }
-                self.invalidateCompletedReceipt()
-            }
+        Task { @MainActor [weak self] in
+            guard let self, self.hasCompletedReceipt, self.completedTimestamp == stamp else { return }
+            self.invalidateCompletedReceipt()
         }
     }
 
@@ -1377,7 +1380,10 @@ private final class RowContextBridgeNSView: NSView {
 
 键盘快捷键统一口径（避免文字框内 `⌘A`/`Esc` 被劫持，且让 `InboxView`/`ListTasksView`/`DayPlanView` 零改动）：
 
-- **只在行级 `TaskRowView` 的 `.onKeyPress(phases: .down)` 处理 `⌘A` 与 `Esc`**（与既有 `⌘↑`/`⌘↓` 合并在同一个 handler 内，见下方行修饰链完整代码块）：handler 首行 `guard isFocused else { return .ignored }`，而 `.onTapGesture` 首先设置 `isFocused = true` 且行本身带 `.focusable().focused($isFocused)`，因此用户点击任一行后该行即持有键盘焦点，`⌘A` 全选该行所在列表的完整 `orderedIDs`。- **文本输入框绝不触发**：顶部添加 `TextField`、复盘多行 `ReviewEditorView`、`TaskDetailView` 的标题/备注/子任务输入框聚焦时焦点都不在任务行上（行的 `isFocused == false`），行 `onKeyPress` 直接返回 `.ignored`，`⌘A` 全选文本完全归系统/文本控件处理。
+- **只在行级 `TaskRowView` 的 `.onKeyPress(phases: .down)` 处理 `⌘A` 与 `Esc`**（与既有 `⌘↑`/`⌘↓` 合并在同一个 handler 内，见行修饰链代码块）：handler 首行 `guard isFocused else { return .ignored }`，而 `.onTapGesture` 首先设置 `isFocused = true` 且行本身带 `.focusable().focused($isFocused)`，因此用户点击任一行后该行即持有键盘焦点，`⌘A` 全选该行所在列表的完整 `orderedIDs`。
+
+- **文本输入框绝不触发**：顶部添加 `TextField`、复盘多行 `ReviewEditorView`、`TaskDetailView` 的标题/备注/子任务输入框聚焦时焦点都不在任务行上（行的 `isFocused == false`），行 `onKeyPress` 直接返回 `.ignored`，`⌘A` 全选文本完全归系统/文本控件处理。
+
 - **Esc 子树机制精确口径**：行聚焦且 `selectedIDs.count <= 1` 时 `Esc` 返回 `.ignored` 不被行消费，也**不承诺跨子树触发 Inspector 详情面板的 `.onExitCommand`**（主区行列表与 `.inspector` 是兄弟子树，行上的键盘事件冒泡不会跨进 Inspector 子树）；只有键盘焦点位于详情内部控件时才走详情自身的 `.onExitCommand`（详情内未保存草稿还原或关闭详情）。多选 >1 时行聚焦按 `Esc` 清空多选（调 `clearTaskSelection`）并返回 `.handled`。删除确认弹窗打开时由弹窗自身消费 `Esc` 关闭弹窗（按 `.cancel` 按钮/系统 dismiss 语义执行 `cancelPendingDelete` 清理弹窗 UI 状态，不写库）。
 
 `PeriodPlanView` 展开关联日行动行右键菜单（共用块）：
@@ -1518,10 +1524,10 @@ private func restore(from url: URL) async {
 | 确认时视图已变归档只读错误文案 | `当前视图已成为已归档清单只读视图，本次删除未执行，未删除任何任务。` |
 | 自动备份失败固定提示（后接换行与 `技术原因：` + `error.localizedDescription`） | `删除前自动备份失败，已中止本次删除（未删除任何任务）。请检查磁盘剩余空间，以及当前数据目录下 Backups/AutoDelete 目录的权限、是否被同名普通文件占用；处理后请重新发起删除。` |
 | 删除抛 `notFound` 且刷新成功文案 | `部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：`（后接 `detailText`） |
-| 删除抛 `notFound` 且刷新失败文案 | `部分目标任务已不存在，本次删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：`（后接 `detailText`） |
 | 删除抛其他错误且刷新成功文案 | `永久删除失败，本次删除未执行完成：`（后接 `detailText`） |
-| 删除抛其他错误且刷新失败文案 | `永久删除失败，删除未执行完成，且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取：`（后接 `detailText`） |
-| 删除已提交成功但随后 `refresh()` 返回 false 提示 | `删除已完成，但列表刷新失败，请按 ⌘R 重新读取最新列表（保留过期数据提示）。` |
+| 删除抛错且 `refresh()` 返回 false 的统一文案（直接写 `errorMessage`，后接 `error.localizedDescription`） | `删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。` |
+| 删除已提交成功但 `refresh()` 返回 false 提示（写于收敛后并设 `isShowingStaleData = hasVisibleCache`） | `删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。` |
+| 顶部 stale 横幅文本规则 | `store.errorMessage ?? "刷新失败，当前显示上次读取结果"`（优先显示具体删除结果/错误文本而非只有通用橙字；按钮仍为「重新读取」） |
 | 主区顶部调用 `store.refresh()` 的重试按钮标题（`PlannerView` 三处统一替换） | `重新读取`（替换原 `重试`，避免误导用户以为会重试删除） |
 | 详情加载失败重试区标题与按钮 | `任务详情未加载`；按钮 `重新读取详情`（动作调 `selectTask(failedID)`） |
 | 详情加载中进度文案 | `正在读取任务详情…` |
@@ -1586,10 +1592,10 @@ CLI 参数与输出契约补充：
 | `Sources/LoveLifeDesktop/PlannerStore.swift` | 多选状态、`openRelatedTaskDetail`/`batchDeleteTargetIDs`/`reconcileListSelectionDetail` 统一收敛、`selectTask` 清旧详情、`refresh() async -> Bool`、`select(_:)` 状态清空与先关弹窗、`resetAfterBackupRestore`、`confirmPendingDelete(items:)` 参数快照、`requestDeleteConfirmation`/`cancelPendingDelete`；**删除**原 `deleteTask(id:)` 桌面包装方法（Core `PlannerService.deleteTask(id:)` 保留） |
 | `Sources/LoveLifeDesktop/TaskDetailView.swift` | 根改 `List` `.listStyle(.plain)` + `.scrollContentBackground(.hidden)` 卡片行；删除入口移入 `statusSection` 独立 `Divider` 行；移除详情内 `.confirmationDialog` 与 `deleteSection` 改调 `requestDeleteConfirmation(ids: [task.id])`；关联日行动与子任务标题按钮改调 `openRelatedTaskDetail(id:)` |
 | `Sources/LoveLifeDesktop/TaskRowView.swift` | 去标题 `.textSelection(.enabled)`、多选高亮、`consumeClickModifiers()` 与 `startMonitoringIfNeeded()`、`RowContextBridge` 右键选中桥与多选菜单、归档菜单项标题 `删除任务…（已归档只读）`、多选 >1 禁用重排/勾选/非删除写项、行级 `⌘A`/`Esc` |
-| `Sources/LoveLifeDesktop/PlannerView.swift` | `inspectorContent` 分支（多选摘要/加载/匹配详情/重读/空态）、`NavigationSplitView` 根唯一 `.confirmationDialog`（快照传参 `confirmPendingDelete(items:)`）、工具栏「显示详情」多选兼容、三处调用 `store.refresh()` 的「重试」按钮文字改为「重新读取」 |
+| `Sources/LoveLifeDesktop/PlannerView.swift` | `inspectorContent` 分支、`NavigationSplitView` 根唯一 `.confirmationDialog`（快照传参 `confirmPendingDelete(items:)`）、工具栏「显示详情」多选兼容、三处 `store.refresh()` 按钮文字「重试」改「重新读取」、顶部 stale 横幅 `Label` 改为 `Label(store.errorMessage ?? "刷新失败，当前显示上次读取结果", systemImage: "exclamationmark.triangle.fill")` |
 | `Sources/LoveLifeDesktop/PeriodPlanView.swift` | `PeriodTaskRow` 展开「关联日行动」按钮点击与右键「查看详情」改调 `openRelatedTaskDetail(id:)`，并加 `.contextMenu` 单条 `删除任务…`；主周/月行复用 `TaskRowView` |
 | `Scripts/check.d/85-task-delete.sh` | 仅限第 78 行由 `expect_err 2 usage delete 1 2` 改为 `expect_err 2 not_found delete 999991 999992`，其余零改动 |
-| `Sources/LoveLifeDesktop/ProtectionMenuView.swift` | 仅限恢复状态清理调用 `store.resetAfterBackupRestore()`、备份/恢复菜单按钮与恢复确认按钮禁用条件、恢复弹窗路径/忙碌守卫的非静默 `notice` 错误提示；不改其他逻辑 |
+| `Sources/LoveLifeDesktop/ProtectionMenuView.swift` | 仅限恢复状态清理调用 `store.resetAfterBackupRestore()`、备份/恢复菜单按钮与恢复确认按钮禁用条件、恢复弹窗路径/忙碌守卫的非静默 `notice` 错误提示、恢复确认弹窗文案补「整库回滚到备份时点」；不改其他逻辑 |
 
 ### 允许修改文档（6 个，含本任务 2 份）
 
@@ -3396,7 +3402,7 @@ Scripts/check.sh
 
 **涉及文件**：修改 `Sources/LoveLifeDesktop/PlannerStore.swift`、`Sources/LoveLifeDesktop/TaskDetailView.swift`、`Sources/LoveLifeDesktop/PlannerView.swift`、`Sources/LoveLifeDesktop/ProtectionMenuView.swift`；新建 `Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift`（全部在白名单允许范围内）。不改 `Package.swift`。
 
-### - [ ] Step 7.1（最小实现：五个视图/Store 文件与一个新文件）
+### - [ ] Step 7.1（最小实现：四个既有视图/Store 文件与一个新文件）
 
 严格按 Interfaces 中对应的共用代码块逐字落地（类/结构体内成员缩进按文件统一为 4 空格，代码语句与字符串字面量逐字不变）：
 
@@ -3404,7 +3410,7 @@ Scripts/check.sh
    - 按 Interfaces「`PlannerStore` 状态、签名与实现代码」小节的**存储属性与方法签名代码块**：在 `@MainActor` 前加入 `PendingDeleteItem` 结构体；在 `includeArchivedCollections` 后加入 4 个存储属性（`taskSelection`、`isLoadingDetail`、`isDeleteConfirmationPresented`、`pendingDeleteItems`）。注意该声明块刻意只放存储属性——不要自行添加任何无函数体的 `var currentOrderedIDs`/`var isCurrentSelectionReadOnly` 声明。
    - 在类内加入 Interfaces「`PlannerStore` 成员完整实现代码块（从 `private enum ListSelectionConvergence` 起）」中的**全部内容**：私有枚举 `ListSelectionConvergence`、全部带函数体的计算属性（`currentOrderedIDs`、`isCurrentSelectionReadOnly`、`batchDeleteTargetIDs`、`selectedTaskIDs`）与全部方法实现（含 `reconcileListSelectionDetail`、`openRelatedTaskDetail`、`resetAfterBackupRestore`、`confirmPendingDelete(items:)` 等）。原有基线 `setError`/`clearError`/`runMutation`/`saveReview`/`folderTree` 等方法保留不动（`runMutation` 内 `await refresh()` 忽略 Bool 返回值由 `@discardableResult` 兼容）。
    - 用 Interfaces「`refresh()` 完整方法替换代码」块**整体替换原 `refresh()` 方法**（返回 `Bool`、`@discardableResult`、包含 `prune` 与 `.prunedByRefresh` 收敛、`wasNotFound` 分支清 `isLoadingDetail`）。
-   - 用新 `select(_ item:)`、`selectTask(_:)`、`performDetailLoad` 替换基线原同名方法（它们已包含在成员实现代码块内——粘贴时替换基线旧函数，不要重复粘贴出两份 `selectTask` 或 `select`）；**删除基线桌面 `PlannerStore` 旧的单条删除包装方法**（Core `PlannerService.deleteTask(id:)` 保留给 CLI，不在本文件）。
+   - 用新 `select(_ item:)`、`selectTask(_:)` 替换基线 `select`/`selectTask` 并新增 `performDetailLoad`（它们已包含在成员实现代码块内——粘贴时替换基线旧函数，不要重复粘贴出两份 `selectTask` 或 `select`）；**删除基线桌面 `PlannerStore` 旧的单条删除包装方法**（Core `PlannerService.deleteTask(id:)` 保留给 CLI，不在本文件）。
    - 检查 `PlannerStore.swift` 中不再存在任何不带 `items` 参数的旧确认删除方法或直接执行删除的旧包装方法，且 `saveDirtyReviewIfNeeded`、`makeDetail`、`loadDetail`、`updateReview` 等基线私有辅助保留（新 `refresh()` 与 `performDetailLoad` 会调用它们）。
 2. `Sources/LoveLifeDesktop/TaskSelectionSummaryView.swift`（新建）：内容逐字取 Interfaces「`TaskSelectionSummaryView.swift` 完整文件代码块」（含 `.listStyle(.plain)`、`.scrollContentBackground(.hidden)`、复用 `store.batchDeleteTargetIDs` 与统一 `deleteReasonText`，不带任何自己的删除确认弹窗）。
 3. `Sources/LoveLifeDesktop/TaskDetailView.swift`：
@@ -3416,8 +3422,22 @@ Scripts/check.sh
    - `.inspector(isPresented:)` 闭包体按 Interfaces `inspectorContent` 代码块顶部注释替换为 `inspectorContent` 加 `.frame`/`.inspectorColumnWidth`，并在 `struct PlannerView` 内加入 Interfaces `inspectorContent` 完整计算属性。
    - 工具栏「显示详情/隐藏详情」按钮整段替换为 Interfaces 工具栏按钮代码块。
    - 在 `NavigationSplitView` 根 `.tint(.teal)` 之后紧跟 Interfaces 窗口根确认弹窗代码块的 A 块（确认按钮为同步捕获 `let snapshot = store.pendingDeleteItems` 后调 `confirmPendingDelete(items: snapshot)`），并在 `struct PlannerView` 内加入同块 B 的两个计算属性（`deleteConfirmationMessage` 第二段为指定整库回滚文案）。
-   - 把 `PlannerView.swift` 中三处 `Button("重试") { Task { await store.refresh() } }` 全部改为 `Button("重新读取") { Task { await store.refresh() } }`（可用编辑器精确替换这三处完全相同的行，其它文件如 `GoalPickerView.swift` 不动）。
+   - 把 `PlannerView.swift` 中三处 `Button("重试") { Task { await store.refresh() } }` 全部改为 `Button("重新读取") { Task { await store.refresh() } }`（其它文件如 `GoalPickerView.swift` 不动），并把顶部 stale 横幅的 Label 替换为下方替换块第 2 项的新 `Label`（优先显示 `store.errorMessage`）。
 5. `Sources/LoveLifeDesktop/ProtectionMenuView.swift`：只把该文件的 `body` 与 `private func restore(from:)` 替换为 Interfaces「备份恢复入口清理代码与语义」小节中 `ProtectionMenuView` 代码块给出的两个成员（其余 `chooseBackupDirectory`/`chooseRestoreFile`/`backUp(to:)` 保持基线不动）。
+
+`PlannerView` 刷新按钮与 stale 横幅 `Label` 精确替换行如下（替换按钮原三处文字见首项，stale 横幅 Label 行见次项；动作均为 `store.refresh()`，按钮仍为「重新读取」）：
+
+```text
+PlannerView.swift 两处行替换（均为精确整行/子串替换，动作与修饰不变）：
+
+1) 刷新按钮文字（PlannerView.swift 中共 3 处调 store.refresh() 的按钮）：
+原：Button("重试") { Task { await store.refresh() } }
+新：Button("重新读取") { Task { await store.refresh() } }
+
+2) 顶部 stale 横幅 Label 优先显示具体 errorMessage（动作按钮仍为「重新读取」）：
+原：Label("刷新失败，当前显示上次读取结果", systemImage: "exclamationmark.triangle.fill")
+新：Label(store.errorMessage ?? "刷新失败，当前显示上次读取结果", systemImage: "exclamationmark.triangle.fill")
+```
 
 ### - [ ] Step 7.2（静态调用点检查 + 编译门禁与全量测试）
 
@@ -3431,7 +3451,7 @@ assert ("store." + "deleteTask(") not in "".join(p.read_text() for p in Path("So
 assert "openRelatedTaskDetail(id: action.id)" in td and "openRelatedTaskDetail(id: subtask.id)" in td
 ps = Path("Sources/LoveLifeDesktop/PlannerStore.swift").read_text()
 assert "func confirmPendingDelete(items: [PendingDeleteItem]) async -> Bool" in ps
-assert "func refresh() async -> Bool" in ps and "resetAfterBackupRestore()" in ps and "openRelatedTaskDetail(id:)" in ps
+assert "func refresh() async -> Bool" in ps and "resetAfterBackupRestore()" in ps and "openRelatedTaskDetail(id: Int64)" in ps
 pv = Path("Sources/LoveLifeDesktop/PlannerView.swift").read_text()
 assert 'Button("重试") { Task { await store.refresh() } }' not in pv
 assert pv.count('Button("重新读取") { Task { await store.refresh() } }') == 3
@@ -3460,7 +3480,7 @@ swift test
 
 ### - [ ] Step 8.2（编译门禁 + D1–D15 完整详情真实事件核对清单）
 
-若 Step 8.1 微调过代码或尚未打包，先运行 `swift build --product LoveLifeDesktop && Scripts/build-app.sh`（并在改代码后重开测试实例再核对）。`桌面与根因证据的三层边界（两份文档统一如实口径）：① **基线根因复现证据已齐**：在解锁会话中对未改动的基线 App 用隔离临时库完成了真实鼠标/键盘事件、AX 读取、`NSWindow.sendEvent` spy、纯坐标 `hitTest` 与 `hitTest` 单变量可逆替换实验及截图 00–21（详见 §3）；② **小样验证边界**：`List` `.listStyle(.plain)` 卡片小样（模式 6）已编译并验证卡片内输入框与单个按钮可真实点击，窗口根确认弹窗小样只验证了**同步提交与简化绑定 setter**，模式 6 只证明基础卡片容器可行、小样弹窗未验证生产的异步 `Task` 闭包、值类型快照传参与生产完整 `TaskDetailView` 多控件矩阵；③ **完整桌面补丁整窗 GUI 复核尚未完成**：因当时桌面锁屏，完整桌面补丁的整窗真实事件矩阵**尚未实测通过**，必须在第二阶段实现后、屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时跑通 D 子清单、R 子清单与 G01–G39 全部真实事件核对，未跑通前不得写成已实测通过。`
+若 Step 8.1 微调过代码或尚未打包，先运行 `swift build --product LoveLifeDesktop && Scripts/build-app.sh`（并在改代码后重开测试实例再核对）。`桌面与根因证据的三层边界（两份文档统一如实口径）：① **基线根因复现证据已齐**：在解锁会话中对未改动的基线 App 用隔离临时库完成了真实鼠标/键盘事件、AX 读取、`NSWindow.sendEvent` spy、纯坐标 `hitTest` 与 `hitTest` 单变量可逆替换实验及截图 00–21（详见 §3）；② **小样验证边界**：`List` `.listStyle(.plain)` 卡片小样（模式 6）已编译并验证卡片内输入框与单个按钮可真实点击，窗口根确认弹窗小样只验证了**同步提交与简化绑定 setter**，模式 6 只证明基础卡片容器可行、小样弹窗未验证生产的异步 `Task` 闭包、值类型快照传参与生产完整 `TaskDetailView` 多控件矩阵；③ **完整桌面补丁整窗 GUI 复核尚未完成**：因当时桌面锁屏，完整桌面补丁的整窗真实事件矩阵**尚未实测通过**，必须在第二阶段实现后、屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时跑通 D 子清单、R 子清单与 G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目） 全部真实事件核对，未跑通前不得写成已实测通过。`
 
 下表所有被测按钮、勾选、开关、菜单、文本框焦点/选字与键盘输入均用 `gui_driver`/`gcheck.py` 真实 `CGEvent` 鼠标与键盘事件驱动（禁止用 `AXPress` 触发被测控件）。表格中 `g` 指 `python3 /tmp/ll23-gui-tools/gcheck.py`（用法见 Step 11.2）。
 
@@ -3572,7 +3592,7 @@ Scripts/build-app.sh
    - 备份与恢复小节补：桌面所有永久删除前自动在 `<数据目录>/Backups/AutoDelete/` 生成 Online Backup 一致性整库备份（`LoveLife-AutoDelete-` 前缀、`0700`/`0600`、自洽单文件无残留非空 `-wal`，与 `validateBackupFile`/`restore` 预检完全兼容）；只清该目录内该完整前缀普通非符号链接文件并保留最近 20 份，绝不清手动备份或其他目录文件；备份失败桌面中止删除（fail closed）。明确恢复语义是**整库回滚到备份时点**（不是单任务撤销，备份后其他新增/修改也会回退，恢复前仍有二次确认）；CLI `delete` 本身不自动写备份（与 README 两句一致，CLI 重要清理前显式 `lovelife backup`）。
    - CLI 命令表「删除」行改 `delete <id> [<id>...]` 并写清单 ID 单对象/多 ID 数组、去重保序、严格 `not_found` 整批回滚、`usage`/`not_found`/`storage_unavailable` 退出码与 stdout 空规则及 Agent 先读后确认纪律（写明 `--fields` 只适用 `day`/`week`/`month`/`range`/`overdue`，示例 `--fields id,title`）；`not_found` 行补批量删除部分 ID 缺失整批回滚；批量确认小节明确 `applyBatch`/`BatchOperation` 不含 `delete`。
 3. `docs/roadmap.md`：严格按上方指定的 `roadmap.md` 回写范围句执行（当前状态行的测试数改实测预期 78、新增 #23 增量记录写明当前 `Scripts/check.d` 含 `90-task-delete-batch.sh`，**第 29、50 行历史 #18 实测记录保留 62 与当时子脚本范围不改写**），并写明根因修复与桌面 GUI 验收证据（区分已自动实测与隔离库真实事件核对结果，不夸大未验证项）。
-4. `docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md`：仅在文件顶部状态引用块新增上方 ```` ```markdown ```` 围栏中给出的那一整行扩展说明，其他历史正文与「实现与偏差记录」逐字不动。
+4. `docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md`：仅在文件顶部状态引用块新增上方 markdown 代码块中给出的那一整行扩展说明，其他历史正文与「实现与偏差记录」逐字不动。
 
 ### - [ ] Step 10.2（回写本任务设计/计划的勾选与实测记录）
 
@@ -3681,15 +3701,113 @@ print("WHITELIST_OK", len(changed), "changed paths, all within 23 allowed paths"
 
 1. 把 `gui_driver.swift` 源码（下方）写入 `/tmp/ll23-gui-tools/gui_driver.swift`。
 2. 把 `axq.swift` 源码（下方）写入 `/tmp/ll23-gui-tools/axq.swift`。
-3. 把 `gcheck.py`（下方）写入 `/tmp/ll23-gui-tools/gcheck.py` 并 `chmod +x`。
+3. 把 `gcheck.py`（下方）写入 `/tmp/ll23-gui-tools/gcheck.py` 并 `chmod +x`；同时把 `axact.swift`（下方紧接的工具源码）用 Write 工具写入 `/tmp/ll23-gui-tools/axact.swift`。
 4. 执行编译与安全检查：
+
+`axact.swift` 完整源码（提供 `actions` 只读 `AXUIElementCopyActionNames` 检查与 `press` 明确对指定链层执行 `AXUIElementPerformAction` 并报告 `error_raw`/`is_kAXErrorSuccess`）：
+
+```swift
+import Cocoa
+import ApplicationServices
+
+// Read-only AX action inspector + explicit AXPress runner (lives in /tmp only, never committed).
+// Usage:
+//   axact actions <pid> <labelSubstring>        -> prints chain actions via AXUIElementCopyActionNames and HAS_AX_PRESS / FIRST_PRESS_IDX
+//   axact press <pid> <labelSubstring> <chainIdx> -> calls AXUIElementPerformAction("AXPress") on that exact chain level and prints error_raw / is_kAXErrorSuccess
+
+func copyAttr(_ el: AXUIElement, _ key: String) -> Any? {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, key as CFString, &v) == .success else { return nil }
+    return v
+}
+
+func labelOf(_ el: AXUIElement) -> String {
+    if let s = copyAttr(el, kAXValueAttribute as String) as? String, !s.isEmpty { return s }
+    if let s = copyAttr(el, kAXTitleAttribute as String) as? String { return s }
+    return ""
+}
+
+func collectTexts(_ el: AXUIElement, depth: Int, out: inout [AXUIElement]) {
+    if depth > 35 { return }
+    let role = copyAttr(el, kAXRoleAttribute as String) as? String ?? ""
+    if role == "AXStaticText" { out.append(el) }
+    if let kids = copyAttr(el, kAXChildrenAttribute as String) as? [AXUIElement] {
+        for k in kids { collectTexts(k, depth: depth + 1, out: &out) }
+    }
+}
+
+func chainFor(_ pid: pid_t, _ needle: String) -> [AXUIElement] {
+    let app = AXUIElementCreateApplication(pid)
+    var texts: [AXUIElement] = []
+    collectTexts(app, depth: 0, out: &texts)
+    var matches: [(CGFloat, CGFloat, AXUIElement)] = []
+    for t in texts where labelOf(t).contains(needle) {
+        var pos = CGPoint.zero
+        if let pObj = copyAttr(t, kAXPositionAttribute as String) {
+            AXValueGetValue(pObj as! AXValue, .cgPoint, &pos)
+        }
+        matches.append((pos.y, pos.x, t))
+    }
+    matches.sort { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
+    guard let first = matches.first?.2 else { return [] }
+    var chain: [AXUIElement] = [first]
+    var cur = first
+    var n = 0
+    while n < 8, let pObj = copyAttr(cur, kAXParentAttribute as String) {
+        let parent = pObj as! AXUIElement
+        let role = copyAttr(parent, kAXRoleAttribute as String) as? String ?? ""
+        chain.append(parent)
+        if role == "AXWindow" || role == "AXApplication" { break }
+        cur = parent
+        n += 1
+    }
+    return chain
+}
+
+func actionNames(_ el: AXUIElement) -> [String] {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(el, &names) == .success, let arr = names as? [String] else { return [] }
+    return arr
+}
+
+let args = CommandLine.arguments
+guard args.count >= 4, let pid = pid_t(args[2]) else { exit(2) }
+let chain = chainFor(pid, args[3])
+guard !chain.isEmpty else { print("TARGET_NOT_FOUND"); exit(3) }
+
+switch args[1] {
+case "actions":
+    var firstPress = -1
+    for (idx, el) in chain.enumerated() {
+        let role = copyAttr(el, kAXRoleAttribute as String) as? String ?? ""
+        let names = actionNames(el)
+        print("idx=\(idx) role=\(role) actions=\(names.joined(separator: ","))")
+        if firstPress == -1 && names.contains("AXPress") { firstPress = idx }
+    }
+    print("HAS_AX_PRESS=\(firstPress >= 0 ? 1 : 0) FIRST_PRESS_IDX=\(firstPress)")
+case "press":
+    guard args.count >= 5, let idx = Int(args[4]), chain.indices.contains(idx) else {
+        print("BAD_CHAIN_INDEX")
+        exit(2)
+    }
+    let err = AXUIElementPerformAction(chain[idx], "AXPress" as CFString)
+    let raw = Int(err.rawValue)
+    let ok = (err == .success)
+    let sym = ok ? "kAXErrorSuccess" : (raw == -25206 ? "kAXErrorActionUnsupported" : "OTHER_AX_ERROR")
+    print("error_raw=\(raw) is_kAXErrorSuccess=\(ok ? 1 : 0) symbolic=\(sym)")
+default:
+    exit(2)
+}
+```
 
 ```sh
 mkdir -p /tmp/ll23-gui-tools
 swiftc -O /tmp/ll23-gui-tools/gui_driver.swift -o /tmp/ll23-gui-tools/gui_driver
 swiftc -O /tmp/ll23-gui-tools/axq.swift -o /tmp/ll23-gui-tools/axq
+swiftc -O /tmp/ll23-gui-tools/axact.swift -o /tmp/ll23-gui-tools/axact
 export AXQ_BIN=/tmp/ll23-gui-tools/axq
 export GUI_DRIVER_BIN=/tmp/ll23-gui-tools/gui_driver
+export AXACT_BIN=/tmp/ll23-gui-tools/axact
 "$AXQ_BIN" session
 ```
 
@@ -4223,13 +4341,16 @@ if __name__ == "__main__":
 
 ```
 
-### - [ ] Step 11.2（隔离临时库直接子进程启动、精确 PID 断言与 `gcheck.py` 用法）
+### - [ ] Step 11.2（隔离库构建首启、停止/启动当前目录块与生命周期规则）
 
-统一启动规则：所有 GUI 测试实例（含 Task 8 D 清单、Task 9 R 清单、G06 换库、G32 重启持久化）一律采用**直接子进程启动**本工作区构建出的可执行文件并取 `$!` 为精确 PID，随后用 `ps -ww` 断言进程完整命令路径精确等于本工作区 `$APP_EXEC`，并核对生成的数据库在临时 `$LL_DATA_DIR/LoveLife.sqlite`。下面的共享启动与重启代码块在设计文档 §9.3 与本节**逐字相同**：
+统一启停规则：所有 GUI 测试实例的初始首启、同库重启、换库测试与收尾进程终止，都严格按下方四个块及组合规则执行（与设计文档 §9.3 中的这一套块和散文**逐字相同**）。执行前先按 Step 11.1 导出 `AXQ_BIN`、`GUI_DRIVER_BIN` 与 `AXACT_BIN`。
+
+**初始构建与全新环境首启块**（首次构建与准备全新隔离库并首启一次）：
 
 ```sh
-# 环境准备与构建：
+# 初始构建与全新隔离环境首启块（含固定种子数据写入，启动前只写库一次）：
 Scripts/build-app.sh
+swift build --product lovelife
 APP_BUNDLE="$PWD/.build/LoveLife.app"
 APP_EXEC="$APP_BUNDLE/Contents/MacOS/LoveLifeDesktop"
 test -x "$APP_EXEC"
@@ -4243,26 +4364,23 @@ export LOVELIFE_DATA_DIR="$LL_DATA_DIR"
 export LL_DATA_DIR LL_SHOT_DIR LL_ROOT_TMP
 export LL_CLI="$PWD/.build/debug/lovelife"
 
-# 启动前先用隔离库 CLI 写入固定虚构种子数据（30 条收集箱 + 日计划 + 周目标 + 复盘与数字）：
 for i in $(seq 1 30); do "$LL_CLI" --json add "收集箱虚构 $i" >/dev/null; done
-"$LL_CLI" --json add "日计划虚构甲" --date 2027-06-10 >/dev/null
-"$LL_CLI" --json add "周目标虚构A" >/dev/null
+TODAY=$(date +%F)
+for i in $(seq 1 8); do "$LL_CLI" --json add "日计划种子 $i" --date "$TODAY" >/dev/null; done
 "$LL_CLI" --json review-set week 2027-06-07 "虚构周复盘保留" >/dev/null
 "$LL_CLI" --json number-set week 2027-06-07 keepnum 7 >/dev/null
 
-# 直接以子进程启动本工作区 .app 可执行文件并取精确 $!（直接子进程启动并取 $! 精确 PID，不靠进程名模糊匹配）：
 LOVELIFE_DATA_DIR="$LL_DATA_DIR" "$APP_EXEC" &
 LL_PID=$!
 export LL_PID
 sleep 3
-ps -ww -p "$LL_PID" -o command=
 ACTUAL_CMD=$(ps -ww -p "$LL_PID" -o command= | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 test "$ACTUAL_CMD" = "$APP_EXEC"
 test -f "$LL_DATA_DIR/LoveLife.sqlite"
 "$AXQ_BIN" setsize "$LL_PID" 80 60 1120 700
 ```
 
-启动后切换或重启测试实例（含 G06 换临时库、G32 重启持久化）一律复用以下前台终止与重拉代码块，绝不按进程名批量杀进程、绝不触碰任何其他路径的进程（若换全新空库，后续按 `LOVELIFE_DATA_DIR` 用 `$LL_CLI` 重新造数后重启或按 `⌘R`）：
+**停止当前测试实例块**（不改 `LL_DATA_DIR`、不启动新进程）：
 
 ```sh
 OLD_CMD=$(ps -ww -p "$LL_PID" -o command= | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -4273,7 +4391,15 @@ while [ "$i" -lt 30 ] && kill -0 "$LL_PID" 2>/dev/null; do
   sleep 0.2
   i=$((i + 1))
 done
-LL_DATA_DIR="$(mktemp -d /tmp/ll23-gui-data.XXXXXX)"
+if kill -0 "$LL_PID" 2>/dev/null; then
+  echo "test instance still running after SIGTERM" >&2
+  exit 1
+fi
+```
+
+**启动当前 `LL_DATA_DIR` 块**（只启动与断言，不换目录、不造数）：
+
+```sh
 export LL_DATA_DIR
 export LOVELIFE_DATA_DIR="$LL_DATA_DIR"
 LOVELIFE_DATA_DIR="$LL_DATA_DIR" "$APP_EXEC" &
@@ -4283,11 +4409,37 @@ sleep 3
 ACTUAL_CMD=$(ps -ww -p "$LL_PID" -o command= | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 test "$ACTUAL_CMD" = "$APP_EXEC"
 test -f "$LL_DATA_DIR/LoveLife.sqlite"
-# 之后同一 shell 中后续 gcheck.py（g）调用自动读取新的 LL_PID 环境变量：
 "$AXQ_BIN" setsize "$LL_PID" 80 60 1120 700
 ```
 
-执行顺序提示：上面第一块在启动 App 之前已经用 `$LL_CLI` 把固定虚构种子数据写入了临时库（因此 App 启动即读到这些种子数据）；`AXQ_BIN` 与 `GUI_DRIVER_BIN` 需在执行该块前按 Step 11.1 导出（`export AXQ_BIN=/tmp/ll23-gui-tools/axq`、`export GUI_DRIVER_BIN=/tmp/ll23-gui-tools/gui_driver`）。切换到全新数据目录时，先用第二块停旧实例、设新 `LL_DATA_DIR`，用 `$LL_CLI` 造新数据后再用第一块中最后四行启动新进程并 `export LL_PID`（或直接再跑一遍第一块的启动与断言部分），之后同一 shell 里的 `g` 命令自动读取新的 `$LL_PID`。清理临时数据目录时只删 `$LL_ROOT_TMP` 等 `mktemp` 产生的 `/tmp/ll23-gui-*` 路径（保留截图目录 `$LL_SHOT_DIR` 供审阅核对，或先复制到指定证据目录再清理），绝不触碰默认日常库。
+生命周期启停组合规则（停止块与启动当前目录块都不改 `LL_DATA_DIR` 语义、不自带造数，按场景组合）：
+
+1. **同库重启（G32）**：先执行上方「停止当前测试实例块」并确认退出码为 0（旧进程已退出）；保持 `LL_DATA_DIR` 完全不变，紧接着执行「启动当前 `LL_DATA_DIR` 块」。**不得新建目录、不得重跑含种子写入的第一块（初始构建首启块）**。
+2. **换全新库（G06）**：先执行「停止当前测试实例块」；再执行下面换目录造数与故障就位片段；**最后**执行「启动当前 `LL_DATA_DIR` 块」。App 全程只启动一次且在故障文件就位之后：
+
+```sh
+LL_DATA_DIR="$(mktemp -d /tmp/ll23-gui-g06.XXXXXX)"
+export LL_DATA_DIR
+export LOVELIFE_DATA_DIR="$LL_DATA_DIR"
+"$LL_CLI" --json add "G06保留任务甲" >/dev/null
+"$LL_CLI" --json add "G06保留任务乙" >/dev/null
+test -f "$LL_DATA_DIR/LoveLife.sqlite"
+touch "$LL_DATA_DIR/Backups"
+test -f "$LL_DATA_DIR/Backups"
+```
+
+   G06 清理故障恢复重启时同样**先执行「停止当前测试实例块」、再清理故障文件（删除普通文件 `Backups` 并恢复目录可用）、最后执行「启动当前 `LL_DATA_DIR` 块」，不换目录**。
+3. **G38-a 专用冷启动数据准备**：先执行「停止当前测试实例块」；再执行下面 G38-a 专用片段（新建隔离 `LL_DATA_DIR`、export 后用 CLI 造当天 `.day(today)` 可见的 8 条日计划任务）；随后执行「启动当前 `LL_DATA_DIR` 块」。`setsize` 已在启动块内完成，启动之后**不做任何普通鼠标点击**，第一个鼠标动作直接对第 4 行标题做 Shift 点击：
+
+```sh
+LL_DATA_DIR="$(mktemp -d /tmp/ll23-gui-g38a.XXXXXX)"
+export LL_DATA_DIR
+export LOVELIFE_DATA_DIR="$LL_DATA_DIR"
+TODAY=$(date +%F)
+for i in $(seq 1 8); do "$LL_CLI" --json add "G38日计划虚构 $i" --date "$TODAY" >/dev/null; done
+```
+
+4. 测试全部结束后的收尾进程清理：执行上方「停止当前测试实例块」（核路径后 `kill -TERM` 并断言退出）来终止当前 `$LL_PID`；不按进程名杀进程、不碰其他路径进程，临时截图目录 `$LL_SHOT_DIR` 保留供审阅。
 
 `gcheck.py` 用法速查（下文表格命令前缀 `g` 代指 `python3 /tmp/ll23-gui-tools/gcheck.py`，依赖当前 shell 已 `export` 的 `LL_PID`、`LOVELIFE_DATA_DIR`、`AXQ_BIN`、`GUI_DRIVER_BIN` 与 `LL_CLI`）：
 
@@ -4301,9 +4453,18 @@ test -f "$LL_DATA_DIR/LoveLife.sqlite"
 
 右键菜单注意：右键打开菜单后用 `g find 删除` 查看 `AXMenuItem` 坐标；右键操作选在使弹出菜单完整落在主窗口 `(80,60,1120,700)` 矩形内的位置（`gui_driver` 的 `topOwnerPid` 只统计 `layer==0` 窗口，点击点在该矩形内时最上层普通窗口仍属本测试 PID，PID 保护稳定通过）。菜单弹出动画后稍候约 0.3–0.4 秒再读 AX。
 
-### - [ ] Step 11.3（完整 GUI 核对矩阵 G01–G39，含 G21b 与 G38 双子项——全部通过才可写「GUI 全过」）
+### - [ ] Step 11.3（完整 GUI 核对矩阵——全部通过才可写「GUI 全过」）
 
 前置：本矩阵所有项都必须在屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时执行（锁屏安全闸未过则停在此处向 Siri 报告，绝不锁屏注入事件或退回 `AXPress` 冒充）。Task 8 的 D1–D15 完整详情控件子矩阵在本矩阵验收中同样必须复跑通过（视为 G01/G08 的组成部分）。执行下表时逐项记录「通过 / 未通过及原因」，并把要求的截图存进 `$LL_SHOT_DIR`。表中的「删前记录」指先用 `g cli status` 记录 `taskCount`、用 `g cli task <id>` 确认目标存在。任何一步与预期不符立即停止后续破坏性断言，先定位原因回到对应 TDD 任务修复后从失败项重测。
+
+矩阵编号范围说明：G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目）（34 个 G01–G34 正编号 + G36–G39 四个正编号 + 1 个 G21b = 39 项场景条目；G38-a 与 G38-b 为 G38 内子项）。
+
+> G38-b（非鼠标路径不取残留修饰键）：先普通点击第 1 行建立单选与锚点；随后用 `gui_driver` 带 Shift 的真实点击（`click` 支持 flags 参数时）或脚本先按住 Shift 点击确认不触发行 tap 的非行空白区域再松开（确保这一步确实产生了 Shift 的 down/up 鼠标事件、且未改变当前选中行，仍停在第 1 行）；紧接着通过 `AXUIElementCopyActionNames` 只读检查第 5 行目标链（`AXStaticText` 文本元素及其祖先容器）上哪些元素实际声明支持 `AXPress`：
+>
+> - **若存在支持 `AXPress` 的元素**：只对声明支持的元素调用 `AXUIElementPerformAction(..., "AXPress")` 并断言返回 `kAXErrorSuccess`，再核对界面收敛为第 5 行单选（详情为第 5 行、无多选摘要）。
+> - **若自绘行链没有任何元素支持 `AXPress`**：如实记录「自绘行 tap 未暴露 AXPress 动作」；调用 `AXUIElementPerformAction` 预期返回非 `kAXErrorSuccess`（如 `actionUnsupported`），并断言界面仍停留第 1 行、无多选摘要；同时以代码审查核对 `consumeClickModifiers()` 的 `currentEvent.type == .leftMouseUp` 守卫、读后即清与 runloop 过期清理逻辑，作为非鼠标路径不读取残留凭据的依据。
+>
+> 两种分支都不得把「AX 动作不支持」误判为修饰键凭据泄漏，也不得在未实际触发第 5 行选中时声称已触发。执行工具统一使用本计划在 Step 11.1 定义的 `axact` 小工具（源码与 `swiftc` 编译命令已在 Step 11.1 写明，不使用任何未定义子命令）：先运行 `"$AXACT_BIN" actions "$LL_PID" "<第5行标题>"` 输出目标链各元素的 `AXActionNames` 与 `HAS_AX_PRESS`/`FIRST_PRESS_IDX`，按对应分支只对声明支持的 `FIRST_PRESS_IDX` 层或链上索引 0 层调用 `"$AXACT_BIN" press "$LL_PID" "<第5行标题>" <索引>`，读取其打印的 `error_raw`/`is_kAXErrorSuccess` 判定结果，再按上面分支核对界面选中与详情。
 
 | 编号 | 场景与真实事件步骤（`g` = `gcheck.py`） | 精确预期观察与交叉核对 |
 | --- | --- | --- |
@@ -4312,8 +4473,8 @@ test -f "$LL_DATA_DIR/LoveLife.sqlite"
 | G03 | 再开弹窗，`g find 永久删除` 找到弹窗内 `永久删除` 按钮坐标并 `g clickat <cx> <cy>` 真实点击 | 点击后弹窗立即关闭；任务 #id 被删、列表移除该行、`taskCount` 减 1；`g cli_rc 2 task <id>`（stdout 为空）；因删除后选中集为 0（`.afterBatchDelete` 约定）详情字段清空且 **Inspector 关闭**（`g must_not "任务 #<id>"` 且工具栏回到显示「显示详情」入口状态）；`ls "$LL_DATA_DIR/Backups/AutoDelete/"` 有 `LoveLife-AutoDelete-*.sqlite` 且目录 `0700`、文件 `0600`、旁边无 `-wal`；截图 `G03-after-confirm-deleted` |
 | G04 | 另选任务 C 开弹窗后按 `g key 15 cmd`（`⌘R` 刷新，非归档视图）→ 点弹窗 `永久删除` | 弹窗目标不受刷新影响：C 被删除，`pendingDeleteItems` 锁定正确（弹窗标题/正文 ID 从打开到点击不变） |
 | G05 | **A3 复现场景（原静默吞点击）**：在未归档清单 `L3` 选中任务 D 打开删除弹窗 → 外部 shell（同 `LOVELIFE_DATA_DIR`）用 CLI `collection-archive <L3>` 归档该清单 → 弹窗开着按 `g key 15 cmd`（`⌘R`）刷新 → `g disabled 删除任务…`（详情入口因只读禁用）→ 真实点击弹窗内 `永久删除` | **绝不无反馈吞点击**：点击后系统弹窗立即关闭，主区顶部常驻错误横幅出现精确文案「当前视图已成为已归档清单只读视图，本次删除未执行，未删除任何任务。」（用 `g find "当前视图已成为已归档清单只读视图"` 核对横幅文本），`g cli_rc 0 task <D>`（任务 D 未删仍在库），任务与数据零副作用；截图 `G05-readonly-flip-explicit-error` |
-| G06 | **备份失败 fail closed（含排障指引与状态保留）**：按 Step 11.2 重启/换实例代码块停旧测试 PID 并换全新 `LL_DATA_DIR`，在启动 App 前先把 `<新数据目录>/Backups` 创建成普通文件（`mkdir -p "$LL_DATA_DIR"` 后用 CLI 造 2 个任务使库生成，再 `touch "$LL_DATA_DIR/Backups"`），启动新实例（`export LL_PID` 新值）→ 选中任务 F（确认行高亮与详情显示）开删除弹窗点 `永久删除` | fail closed 中止、0 删除：弹窗立即关闭，主区顶部横幅显示 R3 固定提示（`g find "请检查磁盘剩余空间"` 与 `g find "Backups/AutoDelete"` 命中，且文本含 `删除前自动备份失败，已中止本次删除（未删除任何任务）`、`权限`、`请重新发起删除` 以及 `技术原因：`）；`g cli_rc 0 task <F>` 任务仍在库，**原行选中高亮与详情 F 保留**（`g must "任务 #<F>"` 详情仍在），未调用刷新清选择；截图 `G06-fail-closed-backup-error` |
-| G07 | **A4 复现场景（外部先删 + 确认失败刷新与文案）**：选任务 E 开弹窗 → 外部 CLI `delete <E>` 先删掉它 → 回桌面点弹窗 `永久删除`（正常无锁环境下随后的 `refresh()` 返回 true） | 点击后弹窗立即关闭；删除抛 `notFound` 且 `refreshed == true` 时主区横幅显示「部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：…」，列表经 `refresh` 已移除残留行与旧计数（`g must_not` 残留行标题），CLI `task` 为 `not_found`；`refreshed == false` 分支（文案含「且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取」、且直接写 `errorMessage` 而不把 `isShowingStaleData` 改回 false）在本步对照 §5.5 完整代码逐行静态核对（不在本步强造锁以免先撞 Online Backup 读锁）；截图 `G07-external-deleted-error-and-refreshed` |
+| G06 | **备份失败 fail closed（先停止 → 换目录造故障 → 最后启动一次）**：严格按上方共享组合规则第 2 条执行——先跑「停止当前测试实例块」（确认退出码 0）→ 执行共享 G06 换目录造数与故障片段（新 `LL_DATA_DIR` export、用 `$LL_CLI` 造 2 个任务建库、`touch "$LL_DATA_DIR/Backups"` 普通文件就位）→ **最后**跑「启动当前 `LL_DATA_DIR` 块」（App 全程只启动一次且在故障就位后，`LL_PID` 已由启动块更新 export）→ 选中任务 F（确认行高亮与详情 F）开删除弹窗点 `永久删除`。测完恢复时同样先停止块 → 删除普通文件 `Backups` 清故障 → 启动当前 `LL_DATA_DIR` 块（不换目录） | fail closed 中止、0 删除：点击后系统弹窗立即关闭，主区顶部横幅显示 R3 固定提示（`g find "请检查磁盘剩余空间"` 与 `g find "Backups/AutoDelete"` 命中，且含 `删除前自动备份失败，已中止本次删除（未删除任何任务）`、`权限`、`请重新发起删除` 与 `技术原因：`）；`g cli_rc 0 task <F>` 任务仍在，原行选中高亮与详情 F 保留（`g must "任务 #<F>"`）；整个流程没有重复启动出第二个测试实例；截图 `G06-fail-closed-backup-error` |
+| G07 | **外部先删 + 确认失败刷新与 stale 横幅文本核对**：选任务 E 开弹窗 → 外部 CLI `delete <E>` 先删它 → 回桌面点弹窗 `永久删除` | 点击后弹窗立即关闭；正常无锁下 `refreshed == true` 时主区横幅显示「部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：…」且列表已移除残留行（`g must_not` 残留行标题）。`!refreshed` 分支静态核对：G07 断言子串 `删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。` 为代码字符串逐字前缀子串（同时 G07 代码核对 `deletedIDs` 修剪、`isShowingStaleData` 保留逻辑）。另补 G 核对：删除失败且 stale 横幅显示时，横幅 Label 因取 `store.errorMessage` 能显示具体删除结果文本而非只有通用橙字（`g find` 具体错误子串命中 stale 横幅区域）；截图 `G07-external-deleted-error-and-refreshed` |
 | G08 | **C2 旧详情驻留防护**：日计划视图在复盘编辑器输入一段未保存复盘文字（点击复盘区输入或粘贴虚构字符），快速连续点击不同任务行标题（行 A → 行 B） | 每次点击行后第一时间 Inspector 进入加载占位 `正在读取任务详情…` 或对应新任务加载完成态；用 `g find 删除任务…` 确认**加载期间不存在残留旧任务的 `删除任务…` 可点按钮**（多选 >1 或加载态均不渲染旧 `TaskDetailView`） |
 | G09 | **标题命中回归（对照基线 15/15 失败）**：收集箱依次点击 10 个不同任务行的标题文字中心（用 `g click "收集箱虚构 <i>" AXStaticText` 或 `clickat` 精确点文字中心），每次点击后 `g must "任务 #<对应id>"` | 10/10 次都选中了被点标题对应任务（详情 header `任务 #<id>` 精确匹配）；截图 `G09-title-click-selects-reliably` |
 | G10 | 选中任务后真实点击详情 `任务标题` TextField 中心（`g click 任务标题 AXTextField` 或 `clickat`）→ `g focused AXTextField` → 键盘按 `⌘A`（`g key 0 cmd`） | 焦点在 `AXTextField`；`⌘A` 选中输入框文字而非把列表任务多选（`g must_not "已选中 "` 多选摘要标题）；用 Esc 取消草稿或切行不保存备注，确认详情标题未意外篡改其他任务 |
@@ -4339,16 +4500,16 @@ test -f "$LL_DATA_DIR/LoveLife.sqlite"
 | G29 | **多选弹窗一次确认、N/ID 预览与整库备份提示**：选 7 个任务（含一个带子任务/关联日行动的目标）多选 → 点摘要 `删除 7 个任务…` | 只弹 1 个确认框（`g count "永久删除这 7 个任务？"` 为 1）；标题 `永久删除这 7 个任务？`；正文含 `将永久删除这 7 个任务（ID：`、前 5 个 ID 用 `, ` 连接且末尾 `, …`、第一段 `永久删除后不可恢复（取消任务仍会保留记录）` 与「解除归属」，第二段含 **`整库`、`回滚到备份时点`、`其他新增和修改也会`**（同 G01 两个 `g must` 核对）；点 `永久删除` 一次确认 → 弹窗立即关闭，`taskCount` 恰减 7、7 个 ID `task` 全部 `not_found`，其子任务/关联日行动仍存在但关联字段解除（CLI `task` 核对 `weekGoalID`/`parentTaskID` 为 null），剩余选中为 0 时 Inspector 按 `.afterBatchDelete` 关闭；截图 `G29-batch-dialog-7-preview` |
 | G30 | **数据库层面非干扰与完整性总核对**（在 G29 批量删除后或专门构造关联批次后） | 用 CLI 与 `sqlite3 "$LL_DATA_DIR/LoveLife.sqlite"` 交叉核对：`PRAGMA integrity_check` = `ok`、`PRAGMA foreign_key_check` 空、`PRAGMA user_version` = 2；`status` `schemaVersion` = 2；`collections --all` 清单未删；`review week <key>` 复盘文本与 `numbers week <key>` 数字与删前完全一致（除被删任务外，存活未关联任务 `revision` 不变）；`history <存活关联行>` 末尾事件 `kind`/`oldValue` 符合契约 |
 | G31 | **自动备份保留 20 份与「从备份恢复…」整库回滚闭环**：在专用隔离临时库先手动备份一份到另一目录 `$LL_ROOT_TMP/manual-bkp`；然后连续做 22 次桌面删除（单条/小批量混合，均真实点入口与确认，每次都会自动备份并裁剪）→ 检查保留份数；随后再选一份较早自动备份 `B_old`（记下它的文件名/时间点），并在现在库内新增一个标题为 `备份后新增标记任务` 的虚构任务（CLI 确认它存在）→ 桌面「本机保护 → 从备份恢复…」选择 `B_old` 并在恢复确认弹窗确认恢复 | `<数据目录>/Backups/AutoDelete` 下匹配 `LoveLife-AutoDelete-*.sqlite` 的普通文件数量**恰为 20**，`$LL_ROOT_TMP/manual-bkp` 手动备份未被清理；执行恢复后核对**整库回滚到备份时点**语义：备份时点已存在的任务按备份时点恢复，而备份之后才新增的 `备份后新增标记任务` 也随整库回滚一并消失（用 `lovelife --json list` 输出 Python 断言无任何标题等于 `备份后新增标记任务` 的行）——实证恢复不是单任务找回而是整库回退；截图 `G31-auto-backups-20-and-whole-rollback` |
-| G32 | **重启持久化**：在隔离库确认若干任务已删、若干保留 → 使用 Step 11.2 给出的**前台终止与重拉代码块**（先核对旧 `$LL_PID` 的 `ps -ww` 命令路径精确等于 `$APP_EXEC` 再 `kill -TERM` 并等待退出，随后以同一 `LL_DATA_DIR` 重新子进程启动新实例并 `export LL_PID`、重新断言新 `ps` 路径与 `$LL_DATA_DIR/LoveLife.sqlite` 存在）重开 App | 新 `$LL_PID` 窗口正常加载且读同一临时库：已删除任务在 UI 与 CLI 均未复活（`task` 仍 `not_found`），保留任务、复盘与数字完整；收尾只按 `$LL_PID` 路径核对后终止测试进程，保留截图目录供审阅 |
+| G32 | **同库重启持久化（不得新建目录或重跑种子块）**：在隔离库确认若干任务已删、若干保留 → 先跑「停止当前测试实例块」并确认退出码 0 → 保持 `LL_DATA_DIR` 完全不变 → 紧接着跑「启动当前 `LL_DATA_DIR` 块」 | 新 `$LL_PID` 进程路径断言通过且读取的是**同一个** `$LL_DATA_DIR/LoveLife.sqlite`：已删任务在 UI 与 CLI 均未复活（`task` 仍 `not_found`），保留任务、复盘与数字完整（绝不出现新建空库导致任务全丢或重跑种子多出 30 条）；测试收尾进程清理执行「停止当前测试实例块」（核路径后 `kill -TERM` 并确认退出），不按进程名杀进程 |
 | G33 | **纯键盘焦点遍历与 Space/Return 激活对照（补齐键盘证据，不用 AXFocused/AXPress）**：确认 `$AXQ_BIN session` 输出 `locked=0 trusted=1` 后，在隔离库选中一任务打开详情（详情首屏即有 `删除任务…`），用真实键盘 `Tab`（keycode 48）与 `Shift+Tab`（`g key 48 shift`）在详情控件间移动焦点，每次按键后用 `axq focused <pid>` 观察 `AXFocusedUIElement` 角色与标签（如 `AXButton`（标签 `删除任务…`）），同时记录系统「全键盘控制」状态（只读查看 `defaults read NSGlobalDomain AppleKeyboardUIMode` 值作为环境说明，不修改用户全局设置）；当焦点确认落在 `删除任务…` 按钮上时，分别测试真实按 Space（keycode 49）或 Return（keycode 36）；若因当前系统键盘导航策略 Tab 不到按钮，也可在另一台或记录当前 `AppleKeyboardUIMode` 下如实记录「Tab 序列未覆盖按钮（附实际经过的控件序列）」，再用鼠标点击一次使按钮相关焦点链明确后记录对比 | 预期（按设计修复目标）：纯键盘焦点到达 `删除任务…` 后按 Space/Return 应能打开同一个 `永久删除这个任务？` 弹窗（弹窗键盘快捷键与按钮键盘激活可用，且不依赖鼠标 `hitTest` 本身——若键盘可激活而鼠标不可点，进一步佐证 H0 为鼠标分发层问题；若键盘也不触发，则单独记录为额外发现并排查 SwiftUI 按钮键盘绑定）。记录实际 `AppleKeyboardUIMode` 值、Tab 焦点序列（各 `AXFocusedUIElement` 标签）、Space/Return 后弹窗是否出现与 `taskCount` 是否不变（确认前必须 0 删除），截图 `G33-keyboard-focus-and-space` |
 | G34 | **非前置窗口点击与剪贴板 `changeCount` 干扰核对**（用不带激活的 `nclick` 子命令）：把测试窗口放在 `(80,60,1120,700)` 后用 `osascript -e 'tell application "Finder" to activate'`（只激活系统 Finder，**绝不激活或触碰 `/Applications/LoveLife.app`**）让测试 App 失去前置（核对 `NSWorkspace.frontmostApplication` 不是测试 PID），用 `g find 删除任务…` 读取按钮屏幕矩形算中心 `(cx,cy)`，并用 `$AXQ_BIN session` 确认仍解锁；先只读记录 `NSPasteboard.general.changeCount` 初始值 `C0`（用 `swift -e 'import AppKit; print(NSPasteboard.general.changeCount)'`），然后**不调激活**地执行 `"$GUI_DRIVER_BIN" nclick "$LL_PID" <cx> <cy>`（该命令不做 `activatePid`，仅校验点击点最顶层 `layer==0` 窗口 owner 是本测试 PID，若是遮挡/非本 PID 直接 exit 3 拒绝点击）→ 记录 `frontBefore`/`frontAfter` 以及弹窗是否打开 → 再执行一次 `"$GUI_DRIVER_BIN" nclick "$LL_PID" <cx> <cy>` 记录第二次点击的 `frontBefore`/`frontAfter` 与弹窗是否打开 → 最后只读再查 `changeCount` 并核对与 `C0` 相等；结束时若弹窗开着用 `g clickat` 点「取消」或 Esc 关闭 | 预期：非前置第 1 次点击若只把窗口激活而未触发按钮动作，输出会显示 `frontBefore != 测试PID`、`frontAfter == 测试PID` 且弹窗未开；第 2 次点击（已前置）按修复后行为应正常打开确认弹窗——如实区分「首次激活窗口的 click-through 系统行为」与「详情按钮是否可点」，不能把仅首次激活误判为按钮失效；剪贴板 `changeCount` 前后严格相等（点击路径不读写剪贴板），未确认前 `taskCount` 0 变化；截图 `G34-nonfrontmost-and-clipboard` |
 
 | G36 | **关联详情在保存、⌘R 与窗口重新激活后仍保留（B3/G36）**：在当前主列表不包含某关联子任务/关联行动的前提下（例如收集箱主列表不显示挂在日计划目标下的某子任务，或直接用详情内不在当前列表的关联日行动），从详情内点关联行动/子任务标题按钮（走 `openRelatedTaskDetail(id:)`）打开关联详情 → 在详情标题 TextField 修改标题并按 `⌘S` 保存 → 按 `⌘R`（`g key 15 cmd`）→ 用 `osascript` 先激活 `Finder` 再激活本测试 App PID 触发窗口重新激活刷新 | 点击关联按钮后列表主行选中集合被 `reset`（允许 0 行高亮），但详情展示目标关联任务 `任务 #<关联id>`；保存后 CLI `task` 标题已更新；按 `⌘R` 与窗口重新激活后 `g must "任务 #<关联id>"` 详情**仍存在且 ID 正确**（未因 `prune` 把 `taskSelection` 清空而误清详情，也未跳回原任务）；截图 `G36-related-detail-survives-refresh` |
 | G37 | **选中集收缩到 1 与清空到 0 的详情收敛（B3/G37）**：(a) 多选 5 项（右侧显示多选摘要）→ 外部 CLI `delete` 删掉其中 4 个（库里只剩这 5 个选中项中的 1 个）→ 桌面按 `⌘R`；(b) 再选中 3 行多选 → 右键 `删除 3 个任务…` → 弹窗确认 `永久删除` | (a) `refresh` 的 `prune` 后 `selectedIDs.count == 1` 且 `previousCount > 1` → 自动 `selectTask(soleID)`：右侧**自动展示唯一剩余项详情**（`g must "任务 #<唯一剩余id>"`）而非停在「未选择任务」空态；(b) 批量删除全部选中项后剩余 0：清空详情字段且 **Inspector 关闭**（`g must_not "任务 #"` 详情 header、工具栏为可重新打开详情的入口状态），CLI 核对 3 个 ID 均 `not_found`；截图 `G37-shrink-to-one-and-empty-close` |
-| G38 | **修饰键监听冷启动首击与 AXPress 无残留污染（B4/G38，含两个子项 G38-a/G38-b）**：**G38-a（冷启动首击直接 Shift）**：按 Step 11.2 重启代码块完全退出并用同一含 ≥8 条日计划虚构任务的 `LL_DATA_DIR` 冷启动 App（默认起始页 `.day(today)` 日计划列表直接可见 ≥8 行，**无需先点击侧栏**），窗口尺寸准备后**未做任何普通鼠标点击**，第一次鼠标交互直接对第 4 行标题发 Shift+真实点击（`g click <第4行标题> AXStaticText shift`）；随后立即再 Shift 点击第 7 行。**G38-b（未触发 tap 的修饰键点击后 AXPress 不继承残留）**：普通点击第 1 行建立单选与锚点（选中 `{行1}`）→ 用带 Shift 的真实点击 `gui_driver click "$LL_PID" <非行空白x> <非行空白y> shift` 点击列表非行空白（确保不触发任何行 tap）→ 紧接着用 Python `AXUIElementPerformAction` 对第 5 行标题 AXStaticText 的父行/文本元素执行 `AXPress`（此处 `AXPress` 仅作为测试 `AXPress` 是否被鼠标修饰键污染的输入，不作为鼠标可点证据） | **G38-a**：因初始 `anchorID == nil`，按 `TaskSelectionState` 既定规则首次 Shift 点击退化为单选第 4 行 1 项（锚点设为第 4 行、详情显示 `任务 #<第4行id>`、0 误删）；紧接着第二次 Shift 点击第 7 行围绕锚点 4 选中第 4…7 行共 **4** 项（`g must "已选中 4 项任务"`），证明行 `.onAppear` 已幂等启动监听且 Shift 修饰键链路工作。**G38-b**：`AXPress` 触发的选中**恰为第 5 行单选**（详情为第 5 行、无 `已选中` 多选摘要，`g must_not "已选中"`）——若错误继承了刚才空白点击的残留 Shift，会因锚点 1 而跳成第 1…5 行 5 项多选，故 `must_not 已选中` + 详情为第 5 行构成严格可区分断言；截图 `G38-cold-shift-and-axpress-clean` |
+| G38 | **冷启动首击 Shift 与非鼠标路径凭据守卫（含 G38-a/G38-b 子项）**：G38-a 严格按上方共享规则第 3 条——先跑「停止当前测试实例块」→ 跑 G38-a 专用准备片段（新 `LL_DATA_DIR` export、`TODAY=$(date +%F)` 与 `seq 1 8` 写入 8 条当天 `.day(today)` 任务）→ 跑「启动当前 `LL_DATA_DIR` 块」（`setsize` 已在块内完成）。启动后**不做任何普通鼠标点击**，第一个鼠标动作直接对第 4 行标题 Shift 点击，随后再 Shift 点第 7 行。G38-b 按表格上方共用 G38-b 规则块逐条执行 | G38-a：首次 Shift 点击因 `anchorID == nil` 按 `TaskSelectionState` 规则退化单选第 4 行 1 项（锚点为 4、详情为第 4 行、0 误删），第二次 Shift 点击第 7 行围绕锚点 4 选中第 4…7 行共 4 项（`g must "已选中 4 项任务"`）。G38-b：先用 `AXUIElementCopyActionNames`（经 `"$AXACT_BIN" actions`）检查 `AXPress` 支持，支持分支只对声明支持元素执行并断言 `kAXErrorSuccess` 后收敛第 5 行单选；不支持分支记录「自绘行 tap 未暴露 AXPress 动作」，确认 `AXUIElementPerformAction` 返回非 `kAXErrorSuccess`（如 `actionUnsupported`）且界面仍第 1 行无多选摘要，并审查 `consumeClickModifiers()` 守卫与清理逻辑；截图 `G38-cold-shift-and-axpress-clean` |
 | G39 | **备份恢复清理多选/弹窗/加载与入口禁用（B5/G39）**：(1) 先在隔离库备份一份文件（记下备份时点存在的任务 ID）；(2) 选中备份内仍存在的 3 个任务形成多选（行高亮、摘要显示 `已选中 3 项任务`），打开删除确认弹窗（不确认），用真实鼠标尝试点击侧栏底部「本机保护」菜单或用只读检查核对弹窗期间入口受 `.disabled` 三条件（`isOperating`、`store.isBusy`、`store.isDeleteConfirmationPresented` 任一为真即禁用）约束且模态弹窗阻挡菜单操作，未弹出恢复文件选择面板；随后点 `取消` 关闭删除弹窗；(3) 保持或重新选中 3 行多选 → 通过「本机保护 → 从备份恢复…」选择先前那份备份并在恢复确认弹窗真实点击 `确认恢复` → 等恢复与刷新完成 | (2) 删除确认弹窗展示期间删除/恢复交叉入口受禁用保护，不进入恢复面板（同时代码核对 `.disabled` 三条件与 `restore` 非静默守卫 `notice`）；(3) 恢复成功后、`refresh()` 前执行了 `resetAfterBackupRestore()`：`taskSelection.selectedIDs` 为空、列表**无任何行高亮**、无 `已选中` 摘要、删除确认弹窗关闭、**Inspector 关闭**（无残留旧详情 header）；随后再普通单选一行（正常显示详情）与 Shift 连选 3 行（正常显示 `已选中 3 项任务`）验证恢复后交互完全正常；截图 `G39-restore-clears-all-and-recovers-ui` |
 
-以上 G01–G39（含 G21b 与 G38 双子项）全部执行完毕后，在计划中记录每项结果与 `$LL_SHOT_DIR` 实际路径；若有任何项未通过，修复并复测对应项，未通过项不得写成通过。确认用户正式 App 仍在运行且日常库未被改动（只读查看 `ls -l` mtime，不对日常库执行任何写 SQL）。
+以上 G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目）全部执行完毕后，在计划中记录每项结果与 `$LL_SHOT_DIR` 实际路径；若有任何项未通过，修复并复测对应项，未通过项不得写成通过。确认用户正式 App 仍在运行且日常库未被改动（只读查看 `ls -l` mtime，不对日常库执行任何写 SQL）。
 
 ### - [ ] Step 11.4（提交、按授权推送/Draft PR、发送 `worker_done` 并停止）
 
@@ -4388,7 +4549,7 @@ Closes #23
 - 文档：`README.md`、`docs/architecture.md`、`docs/roadmap.md`、#20 设计扩展注记及本任务两份文档同步回写；版本 0.1.0 不变（版本命名留 #24）。日常库存量测试残留清理不在代码内，合并安装后按运营流程由 Siri 经主公确认处理。
 
 ## 验收与测试
-（逐条粘贴：白名单计数核对式：23 = 5 新建 + 12 源码/脚本 + 6 文档（即新建 5 个、修改源码与脚本 12 个、修改文档 6 个，共 23 个允许路径）；设计审阅定稿依据；各 TDD Cycle 真实红命令与失败特征、绿命令输出；最终 `swift test` 实测测试数与行原文；`Scripts/check.sh`、`90`、`85`、`70`、`60` exit 0 结果；桌面 GUI 在解锁且 `locked=0 trusted=1` 后用真实 `CGEvent` 鼠标/键盘（被测入口非 `AXPress`）在隔离临时库完成的 D1–D15、R1–R6 与 G01–G39 核对编号、CLI/数据库交叉核对结果与未验证项如实说明；白名单 23 路径（= 5 新建 + 12 修改源码与脚本 + 6 修改文档）核对通过、禁改文件零 diff 核对。）
+（逐条粘贴：白名单计数核对式：23 = 5 新建 + 12 源码/脚本 + 6 文档（即新建 5 个、修改源码与脚本 12 个、修改文档 6 个，共 23 个允许路径）；设计审阅定稿依据；各 TDD Cycle 真实红命令与失败特征、绿命令输出；最终 `swift test` 实测测试数与行原文；`Scripts/check.sh`、`90`、`85`、`70`、`60` exit 0 结果；桌面 GUI 在解锁且 `locked=0 trusted=1` 后用真实 `CGEvent` 鼠标/键盘（被测入口非 `AXPress`）在隔离临时库完成的 D1–D15、R1–R6 与 G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目） 核对编号、CLI/数据库交叉核对结果与未验证项如实说明；白名单 23 路径（= 5 新建 + 12 修改源码与脚本 + 6 修改文档）核对通过、禁改文件零 diff 核对。）
 
 ## 界面实际效果
 （按仓库先例不在 PR 中提交二进制截图文件：说明使用虚构数据在隔离临时库实测，列出关键场景前后观察值——基线真实鼠标点不动/15/15 标题不选中 vs 修复后首屏真实鼠标点击弹窗、确认/取消/Esc 实测、右键/Shift/⌘/⌘A 实测、归档只读就近禁用、外部归档/先删与备份失败 fail closed 实测；注明脱敏虚构截图存放目录 `$LL_SHOT_DIR` 与协调者跟踪事项附件。示意图不得冒充实测截图。）
