@@ -3362,6 +3362,7 @@ import CoreGraphics
 //   gui_driver windows <pid>
 //   gui_driver click <pid> <x> <y> [shift] [cmd]
 //   gui_driver rclick <pid> <x> <y>
+//   gui_driver nclick <pid> <x> <y>   (no activation: for non-frontmost window click-through tests)
 //   gui_driver key <pid> <keyCode> [cmd] [shift]
 //   gui_driver shot <windowID> <out.png>
 
@@ -3416,14 +3417,17 @@ case "windows":
         let b = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) ?? .zero
         print("wid=\(num) title=\(title) rect=\(Int(b.origin.x)),\(Int(b.origin.y)),\(Int(b.width))x\(Int(b.height))")
     }
-case "click", "rclick":
+case "click", "rclick", "nclick":
     guard args.count >= 5, let x = Double(args[3]), let y = Double(args[4]) else { exit(2) }
     let pt = CGPoint(x: x, y: y)
-    activatePid(pid)
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-        FileHandle.standardError.write("ABORT_CLICK frontmost mismatch\n".data(using: .utf8)!)
-        exit(3)
+    if cmd != "nclick" {
+        activatePid(pid)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            FileHandle.standardError.write("ABORT_CLICK frontmost mismatch\n".data(using: .utf8)!)
+            exit(3)
+        }
     }
+    let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     guard let top = topOwnerPid(at: pt), top == Int(pid) else {
         FileHandle.standardError.write("ABORT_CLICK point \(pt) topOwner=\(String(describing: topOwnerPid(at: pt))) expected=\(pid)\n".data(using: .utf8)!)
         exit(3)
@@ -3431,17 +3435,22 @@ case "click", "rclick":
     let flags = parseFlags(args.dropFirst(5))
     CGWarpMouseCursorPosition(pt)
     usleep(60_000)
-    if cmd == "click" {
-        postMouse(.leftMouseDown, pt, .left, flags)
-        usleep(70_000)
-        postMouse(.leftMouseUp, pt, .left, flags)
-    } else {
+    if cmd == "rclick" {
         postMouse(.rightMouseDown, pt, .right, flags)
         usleep(70_000)
         postMouse(.rightMouseUp, pt, .right, flags)
+    } else {
+        postMouse(.leftMouseDown, pt, .left, flags)
+        usleep(70_000)
+        postMouse(.leftMouseUp, pt, .left, flags)
     }
     usleep(120_000)
-    print("CLICK_OK \(pt) flags=\(flags.rawValue)")
+    let frontAfter = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+    if cmd == "nclick" {
+        print("NCLICK_OK \(pt) frontBefore=\(frontBefore) frontAfter=\(frontAfter) flags=\(flags.rawValue)")
+    } else {
+        print("CLICK_OK \(pt) flags=\(flags.rawValue)")
+    }
 case "key":
     guard args.count >= 4, let code = UInt16(args[3]) else { exit(2) }
     activatePid(pid)
@@ -3830,7 +3839,7 @@ ps -p "$LL_PID" -o command=   # 必须输出本 Worktree 下 .build/LoveLife.app
 
 右键菜单注意事项：打开右键菜单后菜单项是 `AXMenuItem`（用 `g find 删除` 查看屏幕坐标）；`gui_driver` 只把点击点最上层 `layer == 0` 窗口 owner 作为保护对象，只要右键行选在屏幕中部偏左（例如点该行标题左侧 `#id` 区域或行文字处，让弹出菜单整体落在主窗口 `(80,60,1120,700)` 矩形内）菜单项坐标就落在主窗口矩形内，`g click` 菜单项可顺利通过保护。菜单打开期间若 `axq` 读取有短暂动画延迟，在 `rclick` 后 `sleep 0.4` 秒再读菜单项。
 
-### - [ ] Step 11.3（完整 GUI 核对矩阵 G01–G32——全部通过才可写「GUI 全过」）
+### - [ ] Step 11.3（完整 GUI 核对矩阵 G01–G34——全部通过才可写「GUI 全过」）
 
 执行下表时逐项记录「通过 / 未通过及原因」，并把要求的截图存进 `$LL_SHOT_DIR`。表中的「删前记录」指先用 `g cli status` 记录 `taskCount`、用 `g cli task <id>` 确认目标存在。任何一步与预期不符立即停止后续破坏性断言，先定位原因回到对应 TDD 任务修复后从失败项重测。
 
@@ -3869,8 +3878,10 @@ ps -p "$LL_PID" -o command=   # 必须输出本 Worktree 下 .build/LoveLife.app
 | G30 | **数据库层面非干扰与完整性总核对**（在 G29 批量删除后或专门构造关联批次后） | 用 CLI 与 `sqlite3 "$LL_DATA_DIR/LoveLife.sqlite"` 交叉核对：`PRAGMA integrity_check` = `ok`、`PRAGMA foreign_key_check` 空、`PRAGMA user_version` = 2；`status` `schemaVersion` = 2；`collections --all` 清单未删；`review week <key>` 复盘文本与 `numbers week <key>` 数字与删前完全一致（除被删任务外，存活未关联任务 `revision` 不变）；`history <存活关联行>` 末尾事件 `kind`/`oldValue` 符合契约 |
 | G31 | **自动备份保留 20 份与「从备份恢复…」找回闭环**：在一个专用隔离临时库中，先手动备份一份到另一目录 `$LL_ROOT_TMP/manual-bkp`（桌面「本机保护 → 备份到本机目录…」或 CLI `lovelife backup --to`）；然后连续做 22 次桌面删除（单条/小批量混合，每次真实点入口与确认；也可在测试脚本里预置带旧 mtime 的自动前缀文件加速构造 >20 场景后由桌面再做 1 次删除触发裁剪） | `<数据目录>/Backups/AutoDelete` 下匹配 `LoveLife-AutoDelete-*.sqlite` 的普通文件数量**恰为 20**（保留最近 20 份）；`$LL_ROOT_TMP/manual-bkp` 手动备份文件原样还在未被清理；然后在桌面侧栏底部「本机保护 → 从备份恢复…」选择其中一份删除前的 `LoveLife-AutoDelete-*.sqlite`（文件选择器导航到该目录路径选择文件），在恢复确认框确认恢复 → 核对删除前存在的任务经 CLI `task` 已找回（恢复后若桌面自动刷新可见行同步恢复；恢复会整体回到备份时点，按既有 `ProtectionMenuView` 流程关闭详情/草稿）——**实证自动备份文件直接被既有恢复功能读取恢复**；截图 `G31-auto-backups-20-and-restored` |
 | G32 | **重启持久化与测试收尾**：关闭测试 App（用系统菜单 `退出爱生活` 或对记录的 `$LL_PID` 发送 `kill -TERM` 优雅终止）→ 确认 `$LL_PID` 已退出 → 再次以同一 `LOVELIFE_DATA_DIR="$LL_DATA_DIR"` 启动 `.build/LoveLife.app` 并重新记录新 `$LL_PID` | 重开后已删除任务在 UI 与 CLI 中均未复活（`task` 仍 `not_found`）、保留任务与复盘数字完整；最后终止测试 PID（只杀 `$LL_PID`，先 `ps -p "$LL_PID" -o command=` 确认路径为本 Worktree `.build/LoveLife.app` 再 `kill -TERM "$LL_PID"`），核对 `rm -rf` 清理临时测试库目录时路径确实以 `/tmp/ll23-gui-accept.` 或 `mktemp` 前缀开头且非默认日常库目录（截图证据 PNG 保留在 `$LL_SHOT_DIR` 供 PR 引用，截图目录可保留不删） |
+| G33 | **纯键盘焦点遍历与 Space/Return 激活对照（补齐键盘证据，不用 AXFocused/AXPress）**：确认 `$AXQ_BIN session` 输出 `locked=0 trusted=1` 后，在隔离库选中一任务打开详情（详情首屏即有 `删除任务…`），用真实键盘 `Tab`（keycode 48）与 `Shift+Tab`（`g key 48 shift`）在详情控件间移动焦点，每次按键后用 `axq focused <pid>` 观察 `AXFocusedUIElement` 角色与标签（如 `AXButton | 删除任务…`），同时记录系统「全键盘控制」状态（只读查看 `defaults read NSGlobalDomain AppleKeyboardUIMode` 值作为环境说明，不修改用户全局设置）；当焦点确认落在 `删除任务…` 按钮上时，分别测试真实按 Space（keycode 49）或 Return（keycode 36）；若因当前系统键盘导航策略 Tab 不到按钮，也可在另一台或记录当前 `AppleKeyboardUIMode` 下如实记录「Tab 序列未覆盖按钮（附实际经过的控件序列）」，再用鼠标点击一次使按钮相关焦点链明确后记录对比 | 预期（按设计修复目标）：纯键盘焦点到达 `删除任务…` 后按 Space/Return 应能打开同一个 `永久删除这个任务？` 弹窗（弹窗键盘快捷键与按钮键盘激活可用，且不依赖鼠标 `hitTest` 本身——若键盘可激活而鼠标不可点，进一步佐证 H0 为鼠标分发层问题；若键盘也不触发，则单独记录为额外发现并排查 SwiftUI 按钮键盘绑定）。记录实际 `AppleKeyboardUIMode` 值、Tab 焦点序列（各 `AXFocusedUIElement` 标签）、Space/Return 后弹窗是否出现与 `taskCount` 是否不变（确认前必须 0 删除），截图 `G33-keyboard-focus-and-space` |
+| G34 | **非前置窗口点击与剪贴板 `changeCount` 干扰核对**（用不带激活的 `nclick` 子命令）：把测试窗口放在 `(80,60,1120,700)` 后用 `osascript -e 'tell application "Finder" to activate'`（只激活系统 Finder，**绝不激活或触碰 `/Applications/LoveLife.app`**）让测试 App 失去前置（核对 `NSWorkspace.frontmostApplication` 不是测试 PID），用 `g find 删除任务…` 读取按钮屏幕矩形算中心 `(cx,cy)`，并用 `$AXQ_BIN session` 确认仍解锁；先只读记录 `NSPasteboard.general.changeCount` 初始值 `C0`（用 `swift -e 'import AppKit; print(NSPasteboard.general.changeCount)'`），然后**不调激活**地执行 `"$GUI_DRIVER_BIN" nclick "$LL_PID" <cx> <cy>`（该命令不做 `activatePid`，仅校验点击点最顶层 `layer==0` 窗口 owner 是本测试 PID，若是遮挡/非本 PID 直接 exit 3 拒绝点击）→ 记录 `frontBefore`/`frontAfter` 以及弹窗是否打开 → 再执行一次 `"$GUI_DRIVER_BIN" nclick "$LL_PID" <cx> <cy>` 记录第二次点击的 `frontBefore`/`frontAfter` 与弹窗是否打开 → 最后只读再查 `changeCount` 并核对与 `C0` 相等；结束时若弹窗开着用 `g clickat` 点「取消」或 Esc 关闭 | 预期：非前置第 1 次点击若只把窗口激活而未触发按钮动作，输出会显示 `frontBefore != 测试PID`、`frontAfter == 测试PID` 且弹窗未开；第 2 次点击（已前置）按修复后行为应正常打开确认弹窗——如实区分「首次激活窗口的 click-through 系统行为」与「详情按钮是否可点」，不能把仅首次激活误判为按钮失效；剪贴板 `changeCount` 前后严格相等（点击路径不读写剪贴板），未确认前 `taskCount` 0 变化；截图 `G34-nonfrontmost-and-clipboard` |
 
-以上 G01–G32（含 G21b）全部执行完毕后，在计划中记录每项结果与 `$LL_SHOT_DIR` 实际路径；若有任何项未通过，修复并复测对应项，未通过项不得写成通过。确认用户正式 App 仍在运行且日常库未被改动（只读查看 `ls -l` mtime，不对日常库执行任何写 SQL）。
+以上 G01–G34（含 G21b）全部执行完毕后，在计划中记录每项结果与 `$LL_SHOT_DIR` 实际路径；若有任何项未通过，修复并复测对应项，未通过项不得写成通过。确认用户正式 App 仍在运行且日常库未被改动（只读查看 `ls -l` mtime，不对日常库执行任何写 SQL）。
 
 ### - [ ] Step 11.4（提交、按授权推送/Draft PR、发送 `worker_done` 并停止）
 

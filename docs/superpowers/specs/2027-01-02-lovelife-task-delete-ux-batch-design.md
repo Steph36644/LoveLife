@@ -121,6 +121,47 @@
 | 线索 C2：加载期旧详情驻留、复盘保存阻塞下删错、弹窗跨目标改 ID | `selectTask` 在 `await` 之前立即置 `isLoadingDetail = true` 并清空 `selectedTaskDetail`、设定 `selectedTaskID`（§5.5）；Inspector 仅在详情 ID 与 `selectedTaskID` 匹配且非多选/非加载时渲染 `TaskDetailView`（§5.3）；弹窗改为请求时冻结 `pendingDeleteItems`（含 `id` 与 `title` 快照）并显示任务 ID/数量，确认只读该快照（§5.4、§5.5）；切侧栏取消未确认弹窗 |
 | 弹窗挂载与右键/批量/备份需求 | 删除确认统一挂 `PlannerView` 的 `NavigationSplitView` 根（窗口级、非 `ScrollView`、不随 Inspector 开关卸载）；删除前统一自动备份并 fail closed（§6） |
 
+### 3.5 补充核对：排除「合成投递参数假象 / 坐标偏移混淆 / 窗口遮挡与同名窗口干扰」（回应审阅提示）
+
+审阅协调者提醒需区分产品自身 bug 与合成 `CGEvent` 投递假象，并核对 AXPress、键盘、前置/非前置窗口、遮挡/同名窗口与剪贴板。现将解锁期间（01:00–02:16）留存的原始工具输出逐项复核（日志与脚本均在 `/tmp/ll23-doc-repro/`），补充核对结论如下；当前屏幕处于锁屏状态（`CGSSessionScreenIsLocked=1`），锁屏期间未向系统注入任何新鼠标键盘事件，锁屏下未补测的项如实标注并列入第二阶段 GUI 必测项（计划 G33/G34）。
+
+#### A. 先区分两件独立事实：「AX 坐标偏移」与「真实几何位置上的 `hitTest` 拦截」
+
+- **事实 1（AX 报告 frame 与真实 NSView 几何不一致）**：同一「删除任务…」按钮，AX 报告 `rect=(868,660,78x20)`（中心 `(907,670)`）；而读取按钮底层 `NSView` 的 `frame` 并沿视图层级换算到屏幕（`/tmp/ll23-doc-repro/btngeom.txt`：`frameInPGC={{21, 1434}, {92, 32}}`，`baseHitScreenBBox=(861,707,90,30)`，`baseHitCenter=(906.0,722.0)`，`directCenterScr=(907.0,723.0)`），尺寸为 `90×30`、中心在 `y≈722–723`，比 AX 中心低约 **52–53pt**。A/B 日志中 `[SWAPPED] AX_center click=(907,670) -> dialogOpen=False` 直接证明：**即使临时把 `hitTest` 换成 `NSView` 默认实现，按 AX 中心 `(907,670)` 点击也不弹窗**——所以「按 AX 中心点不中」含有 AX 几何偏移成分。
+- **事实 2（在按钮真实 NSView 位置 `(907,723)` 原实现 `hitTest` 仍不中）**：干净线扫（`x=907`，`y` 从 556 到 740 每 8pt 一点，前置窗口单窗口状态）输出 `y=716 -> dialogOpen=false`、`y=724 -> dialogOpen=false`，25 点全 `false`；A/B 单变量对照（`/tmp/ll23-doc-repro/ab_swap_test.swift`，每次点击前设滚动条到底、`clickCount` 显式设为 1）：
+  - 原实现恢复后：`[ORIG_RESTORED] y+53 click=(907,723) -> dialogOpen=False`（同时 `[ORIG_RESTORED] AX_center click=(907,670) -> dialogOpen=False`）。
+  - 同实例内存临时替换 `PlatformGroupContainer.hitTest:` 为 `NSView` 默认实现后：同样坐标 `[SWAPPED] y+53 click=(907,723) -> dialogOpen=True`、`y+47 (907,717) -> dialogOpen=True`，输入框真实几何点 `(1020,268)` 点击后 `FocusedUI: role=AXTextField label=任务标题`（而 AX 中心 `(1020,215)` 同样未聚焦）。
+  - 恢复原始 `hitTest:` 后（日志 `RESTORED ORIG PGC HITTEST`）再点 `(907,723)` 又回到 `dialogOpen=False`。
+  - **因果结论**：`PlatformGroupContainer` 重写的 `hitTest:` 独立解释「点到了按钮真实 NSView 位置 `(907,723)` 原实现仍不弹、只换 `hitTest` 后同坐标同事件立即弹、恢复又失效」；坐标偏移额外解释「为什么按 AX 中心 `(907,670)` 点连换容器实现后也不中」。二者叠加造成真人按屏幕/AX 位置点击详情按钮「点不动」。另外，进程内直接调用纯坐标 `contentView.hitTest(locationInWindow)`（`chain_del_AX_center.txt` / `chain_del_plus53.txt` 中 `hit(cv, locWin)=PlatformGroupContainer`）**完全不经过任何 `CGEvent` 创建或投递**，与事件源、`eventNumber`、`clickCount`、event tap 全部无关，其结果同样指向 `PlatformGroupContainer` 而非按钮。
+
+#### B. 合成 `CGEvent` 投递参数变体对照（排除事件源 / eventNumber / clickCount / tap 位置假象）
+
+| 投递变体（实测脚本与留存输出） | 参数与 spy 观测 | 删除任务按钮结果 | 对照结论 |
+| --- | --- | --- | --- |
+| HID event tap（`.cghidEventTap`）+ `.hidSystemState` source | 常规合成点击 | `present=false`（line 677 Step1） | 基线投递方式不弹 |
+| Session event tap（`.cgSessionEventTap`） | 同一点位改投 session tap | `present=false`（line 677 Step2） | **排除 event tap 投递层级差异假象** |
+| 显式 `mouseEventClickState = 1` vs 不设 | 不设时 spy 实测 `EV LU` 的 `click` 字段为 **0**（`mouseUp` clickCount=0 会使 SwiftUI tap 手势不识别）；设 1 后 spy 实测 DOWN `click=1`、UP `click=1` | 设 `click=1` 后点 AX 中心仍 `Dialog open? 0`（line 1436/1499 输出） | 我们发现并排除了「合成事件默认 clickCount=0」这一测试假象；所有关键删除按钮结论均建立在 `click=1` 的点击上 |
+| `setCS=0`（UP `click=0`）vs `setCS=1` 对主列表行 `#5` 的点击 | 同坐标 `(471,468)` | `setCS=0` 未选中（header 未变 `任务 #5`），改 `setCS=1` 立即显示 `任务 #5`（line 1905/1912） | 正面验证 `clickCount=1` 修正后真实合成点击能驱动选中 |
+| 非零 `eventNumber`（写入 `98765` 或 `12345`） | spy 实测 DOWN/UP `click=1` 且 `evNum` 非零（如 `12345`） | 仍 `Dialog open? 0`（line 1422/1436） | **排除合成事件 `evNum=0` 导致被过滤的假象** |
+| `AXPress` 同一按钮 | 调无障碍 press 动作 | 立即 `永久删除 present=true`（line 677 Step4） | 按钮 action 闭包与业务逻辑本身正常，断点在鼠标命中/手势分发 |
+| 同窗口同时刻阳性对照：主列表 `.plain` 圆钮「标记为已完成」 | `clickState=1` 真实点击 `(355,311)`，`topLayer0=75947` | DB 任务 #1 由 `open` 变 `completed`、`revision 1→2`（line 1979 `DB tasks changed by main circle click: [(1, 'open', 'completed', 1, 2)]`） | **同窗口、同事件源、同 tap、同 `clickCount=1` 下真实合成鼠标点击能正常触发按钮写库**——只是详情 `ScrollView` 内按钮不行 |
+
+`NSWindow.sendEvent` 只读 spy 还证明鼠标 DOWN/UP 确实进入了目标窗口的 `sendEvent`（`locInWin` 换算正确，如屏幕 `(907,723)` 对应窗口内 `(827,37)`，`key=1`、`modal=0`、`click=1`）。注：`EV` 行的 `hitCV`/`hitSup` 只是 spy 在 `sendEvent` 入口自算的 `hitTest` 快照（主列表按钮生效点击的 `hitCV` 快照也会显示外层 `PlatformGroupContainer`），因此本文**不以 `hitCV` 类名单独当判据**，只以上表的按钮动作/DB 结果、`hitTest` 单变量 A/B 和纯坐标 `hitTest` 调用作为判据。
+
+#### C. 窗口遮挡、同名窗口、窗口状态与剪贴板核对
+
+- **确实存在同名窗口，但已被逐点 PID 守卫严格隔离**：`covering.swift` 实测窗口栈记录显示，屏幕上除测试窗口（如 `wid=10444 owner=62661(爱生活) title="任务详情" rect=(80,60,1120x700)`）外，用户正式 App（PID `41005`）也有一个同名窗口 `wid=10136 owner=41005(爱生活) title="任务详情" rect=(0,29,1440x851)` 位于其下方（`CGWindowList` 数组按从前到后顺序返回，测试窗口排在前、正式 App 窗口排在后），另有 WPS/程序坞等背景窗口。
+- **被计入统计的点击 100% 落在测试窗口最上层，零越界**：所有点击工具（`axcmd.swift` 第 163 行、`safepost.swift`、`ab_swap_test.swift`）在创建并投递鼠标事件之前都先读 `CGWindowListCopyWindowInfo` 并检查 `topLayer0Pid(pt) == pid`（该点最上层 `layer == 0` 窗口的 owner PID 必须严格等于目标测试 PID），不满足则 `print("ABORT_CLICK ..."); exit(3)` **拒绝投递**。实测一次点选超出测试窗口底边（测试窗口底边 `y=760`）的位置 `(1126,877)` 时触发了 `ABORT_CLICK ... topLayer0=Optional((41005, "爱生活")) code=3` 且没有任何鼠标事件发出（line 520 原始输出）——反而实证守卫拦截有效。干净线扫每次点击都记录 `topLayer0=75947`（如 line 2029 `POS_CONTROL before ... topLayer0=75947`），即统计为「0 弹窗」的每一次点击都落在测试窗口自身最上层，**没有任何一次落到正式 App 同名窗口上**。
+- **AX 查找与窗口数隔离**：AX 元素查找一律从 `AXUIElementCreateApplication(测试PID)` 出发按 PID 隔离（不会混入 PID 41005 的 AX 节点）；多次 `winstate` 实测目标测试 App `AXWindows count=1`（仅一个主窗口 `AXMain=1`，干净 A/B 轮 `AXFocused=1`），弹窗未开前 `modalWin=nil`。
+- **窗口前置状态**：H0 全部鼠标对照均在测试 App **已前置**（`Frontmost PID == 测试PID`、`AXMain=1`）下取得；非前置（非 key/main）窗口下的鼠标点击尚未在解锁态单独测试，列入第二阶段 G34 补测（结果作为补充证据，不改变上述单变量 `hitTest` 因果结论）。
+- **剪贴板核对**：全部复现脚本源码（`axcmd.swift`、`safepost.swift`、`ab_swap_test.swift` 等）经检索**不含任何 `NSPasteboard`/`pbcopy`/`pbpaste` 写或读调用**，也无模拟 `⌘V` 粘贴，点击路径不经过剪贴板；为完全闭环，第二阶段 G34 增加只读 `NSPasteboard.general.changeCount` 前后不变核对（只读计数、不读取剪贴板文本内容以保护隐私）。
+
+#### D. 键盘对照的已测事实与未测边界（诚实区分）
+
+- 已证实真实键盘事件能送达本 App：弹窗开着时通过原生 `System Events` `keystroke "r" using command down` 发送 `⌘R` 成功触发 `PlannerStore` 刷新（A3 正是靠它翻转了 `isReadOnly`，见 §3.2），排除「键盘事件整体进不来」。
+- 已测但未形成干净键盘激活证据：曾对「删除任务…」按钮用 `AXUIElementSetAttributeValue(..., kAXFocusedAttribute, true)` 尝试聚焦，随后读回 `AXFocused` 仍为 `nil`（按钮未拿到键盘焦点），紧接着按 Space 结果 `present=false`——**焦点不在按钮上，因此该结果既不能证明也不能否定键盘可激活按钮**，如实不据此下结论。
+- 纯键盘 Tab/Shift-Tab 焦点遍历到「删除任务…」再按 Space/Return 的干净对照，以及非前置窗口点击与剪贴板 `changeCount` 核对，因当前屏幕锁屏未补测，已作为第二阶段解锁后必测项 **G33、G34** 写入两份文档（与 H0 结论独立、用于补齐键盘与非前置场景证据）。
+
 ## 4. 多选状态与交互设计
 
 ### 4.1 多选实现方案对比与选定（含纯状态机放置位置）
