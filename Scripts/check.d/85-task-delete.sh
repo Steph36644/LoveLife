@@ -75,7 +75,7 @@ expect_err 2 usage delete abc
 expect_err 2 usage delete 1.5
 expect_err 2 usage delete 99999999999999999999999999
 expect_err 2 usage delete -1
-expect_err 2 usage delete 1 2
+expect_err 2 not_found delete 999991 999992
 expect_err 2 usage delete 1 --unknown-flag
 expect_err 2 usage delete 1 --title 改名
 expect_err 2 usage delete 1 --date 2027-02-01

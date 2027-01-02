@@ -23,7 +23,7 @@
 
 ### 公开接口分组
 
-以下方法均属于 `public actor PlannerService`；`add`、`reschedule` 与 `deleteTask` 带 `@discardableResult`。
+以下方法均属于 `public actor PlannerService`；`add`、`reschedule`、`deleteTask`、`deleteTasks` 与 `makeDeleteSafetyBackup` 带 `@discardableResult`。
 
 | 分组 | 签名 | 返回与主要约束 |
 | --- | --- | --- |
@@ -31,7 +31,7 @@
 | 状态 | `status()` / `todayString()` / `list()` | `StoreStatus` / 本地日键 / 按 ID 降序的完整 `[TaskRecord]`。 |
 | 新增与详情 | `add(title:notes:listID:start:end:weekKey:monthKey:weekGoalID:parentTaskID:)`；`task(id:)`；`updateTask(id:title:notes:)` | 标题在打开库前校验；除 `title` 外参数均可省略。详情含备注，更新参数 `nil` 表示不修改。 |
 | 状态与历史 | `complete(id:)` / `reopen(id:)` / `cancel(id:)` / `history(taskID:)` | 三状态互不连带子任务或目标；重复完成幂等。历史按事件 ID 升序，不含备注正文。 |
-| 删除 | `deleteTask(id:)` | 物理删除并返回删除前 `TaskRecord` 快照；单事务先解除他人 `week_goal_id`/`parent_task_id`（置 NULL、`revision` +1 并写 `goal_changed`/`parent_changed` 事件）并删自身 `task_events`，不删清单、不影响复盘与数字；不存在或重复删除抛 `notFound`。 |
+| 删除 | `deleteTask(id:)`；`deleteTasks(ids:)` | `deleteTask` 物理删除单条并返回删除前 `TaskRecord` 快照（不存在抛 `notFound`）。`deleteTasks(ids:)` 在单个 `BEGIN IMMEDIATE` 写事务内严格原子完成：按输入首次出现顺序去重并返回删除前快照数组；`deleteTasks(ids: [])` 返回 `[]`、零业务数据写入（不写任务与事件行）；任一 ID 不存在抛 `notFound` 且整批 `ROLLBACK`。解引用顺序：先对批外全部存活行解除 `week_goal_id`（置 NULL、写 `goal_changed` 事件，按存活 taskID 升序）后，再对批外全部存活行解除 `parent_task_id`（写 `parent_changed` 事件，按存活 taskID 升序），`revision` 各 +1（同一行双解除 +2）；随后删除被删行自身 `task_events` 并删除 `tasks` 行。不级联物理删除子任务/日行动，不动清单、复盘与数字，`schemaVersion`/`user_version` 保持 2。 |
 | 排期与归属 | `reschedule(id:start:end:)`；`setWeekList(taskID:weekKey:)`；`setMonthList(taskID:monthKey:)` | 单日、闭区间或清除排期；改期保留 ID、目录、周月归属与关联。周键归一化为周一。 |
 | 关联 | `setWeekGoal(taskID:goalID:)`；`setParent(taskID:parentID:)`；`linkedActions(goalID:)`；`subtasks(parentID:)` | 周目标为零或一个；子任务最多一层。反查返回含备注的完整 `[TaskRecord]`。 |
 | 计划查询 | `dayPlan(date:asOf:)`；`weekPlan(containing:asOf:)`；`monthPlan(month:asOf:)`；`queryRange(from:to:asOf:)`；`overdueTasks(asOf:)` | 返回 `DayPlan`、`PeriodPlan` 或 `[PlannedTask]`；`asOf` 只影响逾期计算。 |
@@ -41,11 +41,12 @@
 | 复盘 | `periodRecord(type:key:)` / `setReview(type:key:text:)` | 日、周、月独立；空字符串表示空复盘。 |
 | 数字 | `periodNumbers(type:key:)` / `setNumber(type:key:field:value:)` / `clearNumber(type:key:field:)` | 仅周、月；缺行是未填，`0` 是明确数值；拒绝非有限数和日周期。 |
 | 批量 | `applyBatch(_:)` | 支持 `atomic`、`bestEffort` 与 `dryRun`，逐项核对可选 `expectedRevision`。 |
-| 本地保护 | `makeBackup(toDirectory:)` / `restoreBackup(fromFile:)` | 返回 `BackupInfo` / `RestoreResult`；路径必须为绝对路径。 |
+| 本地保护 | `makeBackup(toDirectory:)` / `restoreBackup(fromFile:)` / `makeDeleteSafetyBackup(toDirectory:keepLast:)` | `makeBackup` 返回 `BackupInfo`、`restoreBackup` 返回 `RestoreResult`；路径必须为绝对路径。`makeDeleteSafetyBackup` 供桌面永久删除前自动备份（默认目录 `<数据目录>/Backups/AutoDelete/`，`keepLast` 默认 20），失败抛错由桌面中止删除。 |
 
 ### 模型、日期与排序
 
 - `TaskRecord` 含 `notes`、三状态、创建/完成/取消时间、排期、周月与目录归属、目标/父任务关联、`position` 和 `revision`。`PlannedTask` 用于日、周、月、范围与逾期计划查询，额外含 `isOverdue`，但不含 `notes`；`PeriodPlan` 不含复盘或数字。
+- `TaskSelectionState` 是仅依赖 Foundation 的纯值选择模型（持有选中 ID 集合与范围选择锚点），不含 SwiftUI、SQLite 或 `PlannerService` 写规则。
 - 日键为本地 `YYYY-MM-DD`，周键为 ISO 周一至周日中的周一日期，月键为 `YYYY-MM`。日期比较使用规范化字符串；加减天以当地正午为锚点。时间戳在库中为 UTC Unix 秒，JSON 为 ISO-8601。
 - 新任务的 `position` 为全表 `MAX(position) + 1`。重排复用作用域原有槽位；旧库重复槽位使用高于全表最大值的新槽位。实际内容或位置变化才增加 `revision`。
 - 逾期仅在任务仍为 `open` 且 `scheduledEnd < asOf/今天` 时成立；到期当天和跨昨天、今天但未结束的任务不算逾期。应用不自动顺延或复制任务。
@@ -74,6 +75,8 @@
 - 恢复输入必须是非空普通 SQLite 文件，版本为 1 或 2；只接受自洽单文件。旁边存在非空 `-wal` 时以 `invalid_backup` 拒绝，避免只读预检忽略 WAL 中的新数据。
 - 预检以 `immutable=1` 只读打开，核对 `application_id`、`user_version`、`integrity_check`、`foreign_key_check` 和 v1/v2 核心表列结构。随后在正式库同目录的临时副本上迁移并复核结构，全部通过后才以 Backup API 覆盖正式库。输入问题统一为 `invalid_backup`（exit 4）；覆盖阶段的真实 I/O 失败为 `storage_unavailable`（exit 3）。临时文件无论成功失败都会清理。
 - 桌面“本机保护”位于侧栏底部，恢复前显示破坏性二次确认。成功后先清除选中详情、Inspector 与复盘草稿周期，再刷新，防止旧脏草稿写回恢复后的库。
+- 桌面所有永久删除（单条与批量）在确认后、执行删除前自动在 `<数据目录>/Backups/AutoDelete/` 生成 Online Backup 一致性整库备份：文件名前缀 `LoveLife-AutoDelete-`、目录权限 `0700`、文件权限 `0600`，产出为自洽单文件且无残留非空 `-wal` 伴随文件，与 `validateBackupFile` 和 `restore` 预检完全兼容。自动清理只针对该 `AutoDelete` 目录内以完整前缀 `LoveLife-AutoDelete-` 开头的普通非符号链接 `.sqlite` 文件，按时间保留最近 20 份（且绝不删除本次刚生成的当前备份文件），绝不清用户手动备份或其他目录文件。自动备份失败时桌面中止本次删除（fail closed）并显示明确错误，未备份绝不强删。
+- **恢复语义是整库回滚到备份时点**，不是单任务撤销：恢复后整个数据库回到备份生成时刻，备份之后的新增和修改也会一并回退，恢复前仍有破坏性二次确认。CLI `delete` 本身不自动写备份（与 README 边界一致），CLI/Agent 重要批量清理前应先显式执行 `lovelife backup --to <目录>`。
 
 数据库和备份当前均**未加密**。真实数据库、备份、导出与截图不得进入 Git。
 
@@ -91,7 +94,7 @@
 | 新增 | `add <标题> [--notes N] [--date D \| --from F --to T] [--list ID] [--week D] [--month YYYY-MM] [--goal ID] [--parent ID]` | 返回 `TaskRecord`。`--date` 与 `--from/--to` 互斥，范围两个 flag 必须同时出现。 |
 | 计划查询 | `day <D>`；`week <D>`；`month <YYYY-MM>`；`range <F> <T>`；`overdue` | 均可加 `--as-of D --fields f1,f2`。`day` 顶层保留 `date/items/movedAway`，`week/month` 保留 `periodType/periodKey/items`，投影只作用于 `items`。 |
 | 状态 | `complete <id>`；`reopen <id>`；`cancel <id>` | 返回更新后的 `TaskRecord`。 |
-| 删除 | `delete <id>` | 永久物理删除，返回被删前 `TaskRecord` 快照；关联行动与子任务保留并仅解除归属。不可恢复，Agent 删除前应先 `task` 读取并向用户说明确认；不存在或重复删除报 `not_found` exit 2。 |
+| 删除 | `delete <id> [<id>...]` | 永久物理删除。按传入位置参数 token 数判定输出形态：恰 1 个 token 返回单对象 `TaskRecord` 快照与文本 `已删除 #<id> <标题>`（`delete 5 5` 传 2 个 token 走多 ID 分支，返回含 1 个去重快照的 JSON 数组）；多个 token 调 `deleteTasks(ids:)` 单事务原子删除，返回按首次出现顺序去重后的快照数组。ID 参数与退出码边界：`0`（如 `delete 0`）或经 `--` 传入的负数（如 `delete -- -1`）会传给 Core，因目标不存在报 `not_found` exit 2（与 #20 原行为一致）；未加 `--` 的负数形式（如 `delete -1`）因 `-` 前缀被 CLI 当非法 flag 报 `usage` exit 2；非整数/小数/Int64 溢出、0 个位置参数（`delete` 后无 ID）、未知 flag 或不支持的 `--fields`（`task`/`list`/`list-tasks` 及 `delete` 均不支持 `--fields`；`--fields` 只适用 `day`/`week`/`month`/`range`/`overdue`，示例 `--fields id,title`）等参数错误均报 `usage` exit 2；以上 `usage`/`not_found` 错误均 stdout 为空，任一目标 ID 不存在（含全部已删/不存在）报 `not_found` exit 2 且整批回滚零删除；存储/IO 故障报 `storage_unavailable` exit 3、stdout 为空。关联行动与子任务保留并仅解除归属。CLI 不弹确认也不自动备份；Agent 删除前必须先 `list` 或 `task <id>`（或先 `list` 拿 `id,title` 范围）核对目标清单并向用户说明确认后再执行 `lovelife --json delete <id...>`，不可把 `--fields` 拼到 `delete` 上。 |
 | 详情 | `update <id> [--title T] [--notes N \| --clear-notes]` | 至少给一个编辑 flag；`--notes` 与 `--clear-notes` 互斥。 |
 | 改期 | `reschedule <id> [--date D \| --from F --to T \| --clear]` | 三种模式必须且只能给一个。 |
 | 关联 | `set-goal <taskID> <goalID>`；`clear-goal <taskID>`；`set-parent <taskID> <parentID>`；`clear-parent <taskID>` | 返回 `TaskRecord`；Core 拒绝自关联、任务循环和多层父子。 |
@@ -116,7 +119,7 @@
 
 ### 批量确认与结果
 
-`BatchRequest` 含 `mode`、`dryRun` 和 1–500 个操作。`mode` 省略才默认 `atomic`，`dryRun` 省略才默认 `false`，显式 `null` 属于结构错误。操作支持 `reschedule/complete/reopen/cancel/setGoal/setList`。`reschedule.start`、`setGoal.goalID`、`setList.listID` 的键必须出现，显式 `null` 分别表示清排期、解除目标、移回收集箱；漏键为 `invalid_batch`。
+`BatchRequest` 含 `mode`、`dryRun` 和 1–500 个操作。`mode` 省略才默认 `atomic`，`dryRun` 省略才默认 `false`，显式 `null` 属于结构错误。操作支持 `reschedule/complete/reopen/cancel/setGoal/setList`。`applyBatch` / `BatchOperation` 刻意**不包含 `delete`**：永久删除不走批量提议确认结构，只通过单事务 Core `deleteTasks(ids:)` 或 CLI `lovelife [--json] delete <id> [<id>...]` 执行。`reschedule.start`、`setGoal.goalID`、`setList.listID` 的键必须出现，显式 `null` 分别表示清排期、解除目标、移回收集箱；漏键为 `invalid_batch`。
 
 - 结构错误、未知操作、空数组或超过 500 项：exit 2 `invalid_batch`，stdout 为空，零写入。
 - 请求被接受后，即使含 `failed` 或 `notExecuted` 项也 exit 0；调用方必须检查 `committed`、`dryRun` 和 `results[].status`，不能只看进程退出码。
@@ -138,7 +141,7 @@
 | 2 | `invalid_field` | 数字字段名无效。 |
 | 2 | `invalid_number` | 数字无法解析或不是有限值。 |
 | 2 | `invalid_period` | 周期类型或键无效，包括对日记录读写数字。 |
-| 2 | `not_found` | 指定任务、目录或关联对象不存在（含删除目标不存在、重复删除已删任务，或对已删 ID 查历史/关联）。 |
+| 2 | `not_found` | 指定任务、目录或关联对象不存在（含删除目标不存在、重复删除已删任务、批量删除中任一目标 ID 缺失导致整批回滚零删除，或对已删 ID 查历史/关联）。 |
 | 2 | `task_cycle` | 父子任务自指、成环或超过一层。 |
 | 2 | `collection_cycle` | 目录移入自身或后代。 |
 | 2 | `invalid_relation` | 目录或任务关联组合无效。 |

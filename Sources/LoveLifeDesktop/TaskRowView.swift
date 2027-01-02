@@ -69,7 +69,7 @@ struct TaskRowView: View {
                     .foregroundStyle(iconColor)
             }
             .buttonStyle(.plain)
-            .disabled(store.isBusy || !allowsEditing)
+            .disabled(store.isBusy || !allowsEditing || store.taskSelection.selectedIDs.count > 1)
             .help(statusHelp)
             .accessibilityLabel(statusHelp)
 
@@ -78,7 +78,6 @@ struct TaskRowView: View {
                     Text(task.title)
                         .strikethrough(task.status == .cancelled)
                         .foregroundStyle(task.status == .cancelled ? .secondary : .primary)
-                        .textSelection(.enabled)
                     Text("#\(task.id)").font(.caption2).foregroundStyle(.tertiary)
                     if task.status == .cancelled { badge("已取消", color: .secondary) }
                 }
@@ -103,12 +102,12 @@ struct TaskRowView: View {
                 HStack(spacing: 2) {
                     Button("上移", systemImage: "arrow.up") { move(from: index, offset: -1) }
                         .labelStyle(.iconOnly)
-                        .disabled(store.isBusy || !allowsEditing || index == 0)
+                        .disabled(store.isBusy || !allowsEditing || index == 0 || store.taskSelection.selectedIDs.count > 1)
                         .help("上移任务 (⌘↑)")
                         .accessibilityLabel("上移任务")
                     Button("下移", systemImage: "arrow.down") { move(from: index, offset: 1) }
                         .labelStyle(.iconOnly)
-                        .disabled(store.isBusy || !allowsEditing || index == orderedIDs.count - 1)
+                        .disabled(store.isBusy || !allowsEditing || index == orderedIDs.count - 1 || store.taskSelection.selectedIDs.count > 1)
                         .help("下移任务 (⌘↓)")
                         .accessibilityLabel("下移任务")
                 }
@@ -116,16 +115,39 @@ struct TaskRowView: View {
         }
         .padding(.vertical, 9)
         .padding(.horizontal, 6)
-        .background(store.selectedTaskID == task.id ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .background(store.taskSelection.selectedIDs.contains(task.id) ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
+        .background(RowContextBridge(onRightClick: {
+            store.handleRowRightClick(id: task.id, orderedIDs: orderedIDs)
+        }))
         .focusable()
         .focused($isFocused)
+        .onAppear {
+            RowClickModifierTracker.shared.startMonitoringIfNeeded()
+        }
         .onTapGesture {
             isFocused = true
-            Task { await store.selectTask(task.id) }
+            let flags = RowClickModifierTracker.shared.consumeClickModifiers()
+            let shift = flags.contains(.shift)
+            let command = flags.contains(.command)
+            Task {
+                await store.handleRowClick(
+                    id: task.id, orderedIDs: orderedIDs, shift: shift, command: command
+                )
+            }
         }
         .onKeyPress(phases: .down) { press in
-            guard isFocused, allowsEditing, !store.isBusy,
+            guard isFocused else { return .ignored }
+            if press.key == KeyEquivalent("a"), press.modifiers.contains(.command) {
+                Task { await store.selectAllVisibleTasks(orderedIDs: orderedIDs) }
+                return .handled
+            }
+            if press.key == .escape, store.taskSelection.selectedIDs.count > 1 {
+                Task { await store.clearTaskSelection() }
+                return .handled
+            }
+            guard allowsEditing, !store.isBusy,
+                  store.taskSelection.selectedIDs.count <= 1,
                   press.modifiers.contains(.command), let index else { return .ignored }
             if press.key == .upArrow {
                 move(from: index, offset: -1)
@@ -138,26 +160,49 @@ struct TaskRowView: View {
             return .ignored
         }
         .contextMenu {
-            Button("查看详情") { Task { await store.selectTask(task.id) } }
-            Button("安排到日期…") { showingSchedule = true }.disabled(!allowsEditing)
-            Button("移动到清单…") { showingLists = true }.disabled(!allowsEditing)
-            Button("选择周目标…") { showingGoals = true }.disabled(!allowsEditing)
+            let targetIDs = store.contextDeleteTargetIDs(clickedRowID: task.id, orderedIDs: orderedIDs)
+            let isMultiSelecting = store.taskSelection.selectedIDs.count > 1
+            Button("查看详情") {
+                Task {
+                    await store.handleRowClick(
+                        id: task.id, orderedIDs: orderedIDs, shift: false, command: false
+                    )
+                }
+            }
+            Button("安排到日期…") { showingSchedule = true }.disabled(!allowsEditing || isMultiSelecting)
+            Button("移动到清单…") { showingLists = true }.disabled(!allowsEditing || isMultiSelecting)
+            Button("选择周目标…") { showingGoals = true }.disabled(!allowsEditing || isMultiSelecting)
             if case .week = scope {
-                Button("移出本周清单") { removeFromPeriod(.week) }.disabled(!allowsEditing)
+                Button("移出本周清单") { removeFromPeriod(.week) }.disabled(!allowsEditing || isMultiSelecting)
             }
             if case .month = scope {
-                Button("移出本月清单") { removeFromPeriod(.month) }.disabled(!allowsEditing)
+                Button("移出本月清单") { removeFromPeriod(.month) }.disabled(!allowsEditing || isMultiSelecting)
             }
             Divider()
             if task.status == .open {
-                Button("取消任务") { mutate { _ = try await $0.cancel(id: task.id) } }.disabled(store.isBusy || !allowsEditing)
+                Button("取消任务") { mutate { _ = try await $0.cancel(id: task.id) } }
+                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting)
             } else {
-                Button("重新打开") { mutate { _ = try await $0.reopen(id: task.id) } }.disabled(store.isBusy || !allowsEditing)
+                Button("重新打开") { mutate { _ = try await $0.reopen(id: task.id) } }
+                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting)
             }
             if let index {
-                Button("上移") { move(from: index, offset: -1) }.disabled(store.isBusy || index == 0 || !allowsEditing)
-                Button("下移") { move(from: index, offset: 1) }.disabled(store.isBusy || index == orderedIDs.count - 1 || !allowsEditing)
+                Button("上移") { move(from: index, offset: -1) }
+                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting || index == 0)
+                Button("下移") { move(from: index, offset: 1) }
+                    .disabled(store.isBusy || !allowsEditing || isMultiSelecting || index == orderedIDs.count - 1)
             }
+            Divider()
+            Button(
+                allowsEditing
+                    ? (targetIDs.count > 1 ? "删除 \(targetIDs.count) 个任务…" : "删除任务…")
+                    : "删除任务…（已归档只读）",
+                role: .destructive
+            ) {
+                store.requestDeleteConfirmation(ids: targetIDs)
+            }
+            .disabled(store.isBusy || !allowsEditing)
+            .help(allowsEditing ? "永久删除任务（删除前自动生成整库备份）" : "已归档清单为只读视图，请取消归档后再删除")
         }
         .sheet(isPresented: $showingSchedule) {
             ScheduleEditorSheet(task: task)
@@ -221,6 +266,7 @@ struct TaskRowView: View {
     }
 
     private func move(from index: Int, offset: Int) {
+        guard store.taskSelection.selectedIDs.count <= 1 else { return }
         let destination = index + offset
         guard orderedIDs.indices.contains(destination) else { return }
         var ids = orderedIDs
@@ -362,5 +408,128 @@ struct ListPickerSheet: View {
         .frame(width: 420, height: 320)
         .onAppear { selection = selectedListID ?? -1 }
         .onExitCommand { dismiss() }
+    }
+}
+
+@MainActor
+private final class RowClickModifierTracker {
+    static let shared = RowClickModifierTracker()
+
+    private var monitor: Any? = nil
+    private var pendingDownFlagsRaw: UInt = 0
+    private var pendingDownTimestamp: TimeInterval = 0
+    private var hasPendingDown = false
+    private var completedTimestamp: TimeInterval = -1
+    private var completedFlagsRaw: UInt = 0
+    private var hasCompletedReceipt = false
+
+    private init() {}
+
+    func startMonitoringIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleLocalEvent(event)
+                }
+            }
+            return event
+        }
+    }
+
+    private func handleLocalEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            pendingDownFlagsRaw = event.modifierFlags.rawValue
+            pendingDownTimestamp = event.timestamp
+            hasPendingDown = true
+            invalidateCompletedReceipt()
+            return
+        }
+        guard event.type == .leftMouseUp, hasPendingDown else { return }
+        guard event.timestamp >= pendingDownTimestamp else {
+            hasPendingDown = false
+            invalidateCompletedReceipt()
+            return
+        }
+        hasPendingDown = false
+        completedTimestamp = event.timestamp
+        completedFlagsRaw = pendingDownFlagsRaw
+        hasCompletedReceipt = true
+        let stamp = completedTimestamp
+        Task { @MainActor [weak self] in
+            guard let self, self.hasCompletedReceipt, self.completedTimestamp == stamp else { return }
+            self.invalidateCompletedReceipt()
+        }
+    }
+
+    private func invalidateCompletedReceipt() {
+        hasCompletedReceipt = false
+        completedTimestamp = -1
+        completedFlagsRaw = 0
+    }
+
+    func consumeClickModifiers() -> NSEvent.ModifierFlags {
+        guard let current = NSApp.currentEvent,
+              current.type == .leftMouseUp,
+              hasCompletedReceipt else { return [] }
+        let matched = abs(current.timestamp - completedTimestamp) <= 0.001
+        let flags = matched ? NSEvent.ModifierFlags(rawValue: completedFlagsRaw) : NSEvent.ModifierFlags()
+        invalidateCompletedReceipt()
+        return flags
+    }
+}
+
+private struct RowContextBridge: NSViewRepresentable {
+    let onRightClick: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> RowContextBridgeNSView {
+        let view = RowContextBridgeNSView()
+        view.onRightClick = onRightClick
+        return view
+    }
+
+    func updateNSView(_ nsView: RowContextBridgeNSView, context: Context) {
+        nsView.onRightClick = onRightClick
+    }
+
+    static func dismantleNSView(_ nsView: RowContextBridgeNSView, coordinator: ()) {
+        nsView.stopMonitoring()
+    }
+}
+
+private final class RowContextBridgeNSView: NSView {
+    var onRightClick: (@MainActor () -> Void)?
+    private var monitor: Any?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { startMonitoring() } else { stopMonitoring() }
+    }
+
+    func startMonitoring() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
+            if let self, Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.handleRightMouseDown(event)
+                }
+            }
+            return event
+        }
+    }
+
+    func stopMonitoring() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    private func handleRightMouseDown(_ event: NSEvent) {
+        guard let window, event.windowNumber == window.windowNumber else { return }
+        let pointInView = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pointInView) { onRightClick?() }
     }
 }

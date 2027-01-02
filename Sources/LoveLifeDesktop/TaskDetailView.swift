@@ -26,31 +26,33 @@ struct TaskDetailView: View {
     @State private var newSubtask = ""
     @State private var showingGoals = false
     @State private var showingParentPicker = false
-    @State private var showingDeleteConfirmation = false
 
     private var task: TaskRecord { detail.task }
     private var hasUnsavedDetails: Bool { title != originalTitle || notes != originalNotes }
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+        List {
+            Group {
                 header
                 detailsSection.disabled(isReadOnly)
-                statusSection.disabled(isReadOnly)
+                statusSection
                 scheduleSection.disabled(isReadOnly)
                 listSection.disabled(isReadOnly)
                 relationSection.disabled(isReadOnly)
                 subtasksSection.disabled(isReadOnly)
                 historySection
-                deleteSection
                 if hasUnsavedDetails {
                     Label("有未保存修改；切换任务不会自动写入标题或备注。", systemImage: "exclamationmark.circle")
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
-            .padding(16)
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .frame(minWidth: 320)
         .navigationTitle("任务详情")
         .onAppear(perform: resetDrafts)
@@ -71,19 +73,6 @@ struct TaskDetailView: View {
         }
         .sheet(isPresented: $showingParentPicker) {
             ParentTaskPickerSheet(taskID: task.id)
-        }
-        .confirmationDialog(
-            "永久删除这个任务？",
-            isPresented: $showingDeleteConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("永久删除", role: .destructive) {
-                guard !store.isBusy, !isReadOnly else { return }
-                Task { await store.deleteTask(id: task.id) }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。")
         }
     }
 
@@ -120,23 +109,49 @@ struct TaskDetailView: View {
 
     private var statusSection: some View {
         section("状态与时间") {
-            HStack {
-                statusBadge
-                Spacer()
-                if task.status == .open {
-                    Button("完成") { mutate { _ = try await $0.complete(id: task.id) } }.disabled(store.isBusy)
-                    Button("取消任务") { mutate { _ = try await $0.cancel(id: task.id) } }.disabled(store.isBusy)
-                } else {
-                    Button("重新打开") { mutate { _ = try await $0.reopen(id: task.id) } }.disabled(store.isBusy)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    statusBadge
+                    Spacer()
+                    if task.status == .open {
+                        Button("完成") { mutate { _ = try await $0.complete(id: task.id) } }.disabled(store.isBusy)
+                        Button("取消任务") { mutate { _ = try await $0.cancel(id: task.id) } }.disabled(store.isBusy)
+                    } else {
+                        Button("重新打开") { mutate { _ = try await $0.reopen(id: task.id) } }.disabled(store.isBusy)
+                    }
+                }
+                LabeledContent("创建时间", value: dateTime(task.createdAt))
+                LabeledContent("完成时间", value: task.completedAt.map(dateTime) ?? "—")
+                LabeledContent("取消时间", value: task.cancelledAt.map(dateTime) ?? "—")
+                LabeledContent("当前计划日期", value: DesktopDate.schedule(start: task.scheduledStart, end: task.scheduledEnd))
+                if let week = task.weekKey { LabeledContent("所属周清单", value: DesktopDate.weekRange(week)) }
+                if let month = task.monthKey { LabeledContent("所属月清单", value: DesktopDate.monthTitle(month)) }
+            }
+            .disabled(isReadOnly)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("永久删除").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Button("删除任务…", role: .destructive) {
+                    store.requestDeleteConfirmation(ids: [task.id])
+                }
+                .disabled(store.isBusy || isReadOnly || store.isLoadingDetail)
+                .accessibilityLabel("删除任务…")
+                Text(deleteReasonText).font(.caption).foregroundStyle(.secondary)
+                if let error = store.errorMessage {
+                    Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
             }
-            LabeledContent("创建时间", value: dateTime(task.createdAt))
-            LabeledContent("完成时间", value: task.completedAt.map(dateTime) ?? "—")
-            LabeledContent("取消时间", value: task.cancelledAt.map(dateTime) ?? "—")
-            LabeledContent("当前计划日期", value: DesktopDate.schedule(start: task.scheduledStart, end: task.scheduledEnd))
-            if let week = task.weekKey { LabeledContent("所属周清单", value: DesktopDate.weekRange(week)) }
-            if let month = task.monthKey { LabeledContent("所属月清单", value: DesktopDate.monthTitle(month)) }
         }
+    }
+
+    private var deleteReasonText: String {
+        if isReadOnly {
+            return "当前为已归档清单只读视图，不能永久删除；请先在上方取消归档。"
+        }
+        if store.isBusy || store.isLoadingDetail {
+            return "正在处理其他操作或读取任务详情，请稍候再试。"
+        }
+        return "永久删除不可恢复（取消任务仍会保留记录）；只想停止做这件事请用上方「取消任务」。删除前会自动生成整库备份（恢复为整库回滚）。"
     }
 
     private var scheduleSection: some View {
@@ -201,7 +216,7 @@ struct TaskDetailView: View {
             if !detail.goalActions.isEmpty {
                 DisclosureGroup("此目标的关联日行动（\(detail.goalActions.count)）") {
                     ForEach(detail.goalActions) { action in
-                        Button(action.title) { Task { await store.selectTask(action.id) } }
+                        Button(action.title) { Task { await store.openRelatedTaskDetail(id: action.id) } }
                             .buttonStyle(.link)
                     }
                 }
@@ -258,7 +273,7 @@ struct TaskDetailView: View {
                             .disabled(store.isBusy)
                             .help(subtask.status == .open ? "完成子任务" : "重新打开子任务")
                             .accessibilityLabel(subtask.status == .open ? "完成子任务" : "重新打开子任务")
-                            Button(subtask.title) { Task { await store.selectTask(subtask.id) } }.buttonStyle(.plain)
+                            Button(subtask.title) { Task { await store.openRelatedTaskDetail(id: subtask.id) } }.buttonStyle(.plain)
                             Spacer()
                             Button("解除父子关系", systemImage: "minus.circle") {
                                 mutate { _ = try await $0.setParent(taskID: subtask.id, parentID: nil) }
@@ -293,19 +308,6 @@ struct TaskDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if event.id != detail.history.last?.id { Divider() }
                 }
-            }
-        }
-    }
-
-    private var deleteSection: some View {
-        section("删除任务") {
-            Text("永久删除不可恢复；只想停止做这件事时请用上方「取消任务」。")
-                .font(.caption).foregroundStyle(.secondary)
-            Button("删除任务…", role: .destructive) { showingDeleteConfirmation = true }
-                .disabled(store.isBusy || isReadOnly)
-                .accessibilityLabel("删除任务…")
-            if let error = store.errorMessage {
-                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
         }
     }
