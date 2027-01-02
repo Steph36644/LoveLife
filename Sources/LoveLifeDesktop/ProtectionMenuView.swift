@@ -102,7 +102,7 @@ struct ProtectionMenuView: View {
             store.reviewDraftPeriod = nil
             store.reviewDraftPeriodKey = nil
             let refreshed = await store.refresh()
-            if refreshed == true, store.errorMessage == nil {
+            if refreshed != false, store.errorMessage == nil {
                 notice = "已恢复：\(result.restoredFromFileName)"
                 noticeIsError = false
             } else {
