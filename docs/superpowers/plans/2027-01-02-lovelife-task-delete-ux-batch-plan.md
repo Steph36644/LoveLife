@@ -1610,7 +1610,7 @@ CLI 参数与输出契约补充：
 | --- | --- |
 | `README.md` | 按设计/计划的 README 回写精确约定更新第 25 行附近删除/右键/多选与多 ID CLI 说明、写入桌面与 CLI 备份边界两句原文、第 48 行附近测试数改为实测值并补 `90` 子脚本说明；`0.1.0` 版本号与其余段落不变 |
 | `docs/architecture.md` | 更新 `@discardableResult` 原句为含 `deleteTasks`/`makeDeleteSafetyBackup` 的确定句；模型/职责说明补 `TaskSelectionState` 纯值选择模型说明；公开接口表补 `deleteTasks(ids:)` 与 `makeDeleteSafetyBackup`；备份小节补自动备份目录/前缀/20 份/整库回滚语义；CLI 表「删除」行改 `delete <id> [<id>...]`；`not_found` 行补批量缺失整批回滚；明确 `applyBatch` 不含 `delete` 与 `--fields` 仅适用 `day/week/month/range/overdue`；保持 18 个 `PlannerError` 映射与 0.1.0 不变；CLI 删除行 ID 退出码口径写准（`0`/`-- -1` 报 `not_found`，未加 `--` 的 `-1`、非整数/溢出/0 参/未知 flag 等报 `usage`） |
-| `docs/roadmap.md` | 仅更新当前状态描述与 #23 增量交付记录（当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`；详情与多选摘要根容器改用 `List`（任务行列表保持 `ScrollView + LazyVStack`）；如实写明 `swift test` 78 项全绿（含新增 16 项）、`Scripts/check.sh` 含 `80`/`85`/`90` 已在解锁会话完整一次运行 exit 0、R1–R4 用真实 `CGEvent` 实测通过、300 条批量性能表述（实测毫秒级）及 H0 `HostingScrollView.PlatformGroupContainer` 重写 `hitTest` 与约 53pt AX 几何偏移根因；明确保留 D1–D15 与其余 G 场景脚本合成事件矩阵未全量跑完、改由主公在隔离测试副本人工手测验收且未冒充通过、当前仍为 Draft PR 待手测与审阅收尾）；#18 历史 `62` 项测试与当时 `10`–`85` 子脚本范围记录（第 29 行及返修收口历史行）不改写，不改动其他待办状态口径 |
+| `docs/roadmap.md` | 仅更新当前状态描述与 #23 增量交付记录（当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`；详情与多选摘要根容器改用 `List`（任务行列表保持 `ScrollView + LazyVStack`）；如实写明 `swift test` 78 项全绿（含新增 16 项）、`Scripts/check.sh` 含 `80`/`85`/`90` 已在解锁会话完整一次运行 exit 0、R1–R4 用真实 `CGEvent` 实测通过、300 条批量性能表述（实测毫秒级）及 H0 `HostingScrollView.PlatformGroupContainer` 重写 `hitTest` 与约 53pt AX 几何偏移根因；明确脚本 D/G 全量合成事件矩阵未完整执行（D1–D15 与其余 G 场景脚本合成事件未全量跑完、未冒充脚本通过）、改由主公人工真实鼠标手测替代且主公人工手测全部通过（外部删除后按 `⌘R` 刷新属既定设计口径并已实测确认），并记录集中代码审阅与定点返修（`b333a6d`、`e9859f6`）及最终 `Scripts/check.sh` 完整复跑 exit 0 已完成）；#18 历史 `62` 项测试与当时 `10`–`85` 子脚本范围记录（第 29 行及返修收口历史行）不改写，不改动其他待办状态口径 |
 | `docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md` | 仅在头部状态引用块加一行扩展说明（含指定扩展取代文案）链接本任务设计，不改动历史正文与历史验收记录 |
 | `docs/superpowers/specs/2027-01-02-lovelife-task-delete-ux-batch-design.md` | 本设计文档：实现阶段仅在末尾新增「实现与偏差记录」节记录实测偏差与实测数据（若有），契约变更须先经协调者同意并同步实施计划 |
 | `docs/superpowers/plans/2027-01-02-lovelife-task-delete-ux-batch-plan.md` | 本实施计划：实现阶段把已验证通过的 `- [ ]` 改为 `- [x]` 并回填真实红绿输出与测试实测数，不改契约内容 |
@@ -3398,6 +3398,8 @@ Scripts/check.sh
 
 > 阶段 A 执行注记（2027-01-02）：上方 `swift build`、`90`、`85`、`70`、`60` 以及纯 CLI 子脚本 `10`/`20`/`30`/`40` 均已单独实测 exit 0（全量 `swift test` 78 项通过）；但本 Step 最后一行 `Scripts/check.sh` 会运行 `80-desktop-icon-launcher.sh` 启动沙箱 App。因当前执行会话屏幕锁定（`CGSSessionScreenIsLocked=1`），按硬规则未在锁屏下启动 GUI，故 `Scripts/check.sh` 完整一次全绿顺延至解锁会话执行，未跑通前本 Step 保持未勾选。
 
+> 最终门禁注记（2027-01-02）：上方阶段 A 注记为锁屏时历史记录。最终文档回填提交上 `Scripts/check.sh`（含 `80`/`85`/`90` 全部子脚本）与 `swift build` 已完整实跑 exit 0，`90`/`85`/`70`/`60` 亦均实测 exit 0；本 Step 勾选框按本轮「仅补勾已机器实测通过的静态/白名单检查步骤（Step 10.3）」纪律保持 `- [ ]` 不变。
+
 预期绿：`90` exit 0 并打印 `LL #23 batch delete CLI checks passed.`；`85` exit 0；`70` exit 0（`version == 0.1.0` 与 `CFBundleShortVersionString = 0.1.0` 均原样通过）；`60` exit 0；脚本吞失败短路拼接检查由白名单 Python 核对脚本覆盖；`Scripts/check.sh` exit 0（内部执行 `swift build`、`swift test`、全部 `check.d/*.sh` 子脚本含新 `90` 与 `85`、末尾 `git diff --check` 与 `git diff --cached --check`）。记录各项实测结果。
 
 
@@ -3484,11 +3486,15 @@ swift test
 
 ### - [ ] Step 8.1（前置条件、隔离启动与两种尺寸首屏位置记录）
 
+> 最终验收注记（2027-01-02）：本 Step 脚本化 GUI 核对未全量执行；首屏详情删除入口可达性与最小窗口布局已由主公人工真实鼠标验收通过替代，脚本未全量执行。`listRowInsets` 保持 `top: 8, leading: 16, bottom: 8, trailing: 16` 未微调，本 Step 保持 `- [ ]` 不勾选。
+
 前置条件（硬规则）：**先完成 Step 11.1 第 1–4 步工具准备与编译（含 axact）并确认 `axq session` 输出 `locked=0 trusted=1`（若屏幕仍锁定则跳过本 GUI 子步骤并向 Siri 报告等待解锁，严禁锁屏下跑鼠标脚本）**。然后按 Step 11.2 的直接子进程启动代码块（含固定虚构种子数据与精确 `$LL_PID` 路径断言）启动本工作区 `.build/LoveLife.app`，再补充虚构关联数据（给一个任务加 2 个子任务、给一个目标加 2 个关联日行动、准备一个未归档清单和一个已归档清单），全部用仓库外临时 `LOVELIFE_DATA_DIR`。
 
 视觉核对：记录 `1120×700` 与 `920×560` 两种窗口尺寸下「删除任务…」按钮在首屏（「状态与时间」区内）的 AX 矩形与实际可点中心坐标（`axq find <pid> 删除任务…` 打印值记入执行记录；基线同按钮初始 AX `y=1343` 在视口外，修复后应在首屏 `y` 远小于窗口底边且无需长滚动）。若圆角卡片上下间距或边距与原视觉差距明显，可在 `TaskDetailView.swift` 白名单范围内微调 `listRowInsets` 的 `top`/`bottom`/`leading`/`trailing` 数值（如改为 `top: 9, bottom: 9` 或 `top: 10, bottom: 10`），**每次改数值后必须同步更新设计与实施计划中的 `listRowInsets` 数值说明（在两份文档该处同步改为同一数值并在偏差记录注明），并重新执行本 Task 与 Task 11 全部相关 GUI 项**。未微调则在偏差记录写明「insets 保持 `top: 8, leading: 16, bottom: 8, trailing: 16`」。
 
 ### - [ ] Step 8.2（编译门禁 + D1–D15 完整详情真实事件核对清单）
+
+> 最终验收注记（2027-01-02）：D1–D15 脚本合成事件全量矩阵未完整执行（编译门禁已 exit 0），已由主公人工真实鼠标验收通过替代，脚本未全量执行。主公人工手测已覆盖首屏详情删除入口、右键取消与单条确认删除（含关窗不闪 0 文案检查）、`List` 内 Toggle/Picker/DatePicker/弹窗可点、输入框 `⌘A` 不抢焦点、关联跳转刷新不误清、归档只读提示与最小窗口布局等并通过（不写成 D1–D15 脚本全部通过），本 Step 保持 `- [ ]` 不勾选。
 
 若 Step 8.1 微调过代码或尚未打包，先运行 `swift build --product LoveLifeDesktop && Scripts/build-app.sh`（并在改代码后重开测试实例再核对）。桌面与根因证据的三层边界（两份文档统一如实口径）：① **基线根因复现证据已齐**：在解锁会话中对未改动的基线 App 用隔离临时库完成了真实鼠标/键盘事件、AX 读取、`NSWindow.sendEvent` spy、纯坐标 `hitTest` 与 `hitTest` 单变量可逆替换实验及截图 00–21（详见 §3）；② **小样验证边界**：`List` `.listStyle(.plain)` 卡片小样（模式 6）已编译并验证卡片内输入框与单个按钮可真实点击，窗口根确认弹窗小样只验证了**同步提交与简化绑定 setter**，模式 6 只证明基础卡片容器可行、小样弹窗未验证生产的异步 `Task` 闭包、值类型快照传参与生产完整 `TaskDetailView` 多控件矩阵；③ **完整桌面补丁整窗 GUI 复核尚未完成**：因当时桌面锁屏，完整桌面补丁的整窗真实事件矩阵**尚未实测通过**，必须在第二阶段实现后、屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时跑通 D 子清单、R 子清单与 G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目） 全部真实事件核对，未跑通前不得写成已实测通过。
 
@@ -3527,6 +3533,8 @@ swift test
 2. `Sources/LoveLifeDesktop/PeriodPlanView.swift`：把 `PeriodTaskRow` 的 `ForEach(actions)` 内整个关联行动 `Button(...).buttonStyle(.plain)` 单项替换为 Interfaces「`PeriodTaskRow` 关联行动 `ForEach` 单项完整代码块」（按钮正文点击与右键「查看详情」均调 `openRelatedTaskDetail(id: action.id)`，并带 `.contextMenu` 单条 `删除任务…`）。主周/月行已是 `TaskRowView` 无需改。
 
 ### - [ ] Step 9.2（静态检查 + 编译门禁 + 隔离库右键/命中子清单 R1–R6）
+
+> 最终验收注记（2027-01-02）：本 Step 静态 Python 检查（`STATIC_TASK9_CHECKS_OK`）与编译门禁、R1–R4 真实 `CGEvent` 脚本已实测通过；R5–R6 等剩余脚本合成事件子矩阵未全量跑完，已由主公人工真实鼠标验收通过替代，脚本未全量执行（右键批量删除与计数一致、多选保护、关联/父子归属解除不连带删日行动与子任务等核心项经主公手测确认）。因 R1–R6 脚本未全量执行，本 Step 保持 `- [ ]` 不勾选。
 
 前置条件：同 Task 8 Step 8.1 的硬规则——**先完成 Step 11.1 第 1–4 步工具准备与编译（含 axact）并确认 `axq session` 输出 `locked=0 trusted=1`（若屏幕仍锁定则跳过 GUI 子步骤并向 Siri 报告等待解锁，严禁锁屏下跑鼠标脚本）**；测试 App 启动方式统一用 Step 11.2 的直接子进程启动代码块（不用 LaunchServices 复用实例，启动后核对精确 `$LL_PID` 命令路径）。
 
@@ -3595,7 +3603,7 @@ Scripts/build-app.sh
 > - 扩展说明（2027-01-02，LL #23）：本文桌面详情删除入口位置、详情滚动容器、确认弹窗挂载方式及右键菜单/多选范围口径均由该设计（[LL #23 设计文档](2027-01-02-lovelife-task-delete-ux-batch-design.md)，文件名 `2027-01-02-lovelife-task-delete-ux-batch-design.md`）扩展取代；历史验收记录正文保持不变。
 ```
 
-- `roadmap.md`：仅更新当前状态描述与 #23 增量交付记录（当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`；详情与多选摘要根容器改用 `List`（任务行列表保持 `ScrollView + LazyVStack`）；如实写明 `swift test` 78 项全绿（含新增 16 项）、`Scripts/check.sh` 含 `80`/`85`/`90` 已在解锁会话完整一次运行 exit 0、R1–R4 用真实 `CGEvent` 实测通过、300 条批量性能表述（实测毫秒级）及 H0 `HostingScrollView.PlatformGroupContainer` 重写 `hitTest` 与约 53pt AX 几何偏移根因；明确保留 D1–D15 与其余 G 场景脚本合成事件矩阵未全量跑完、改由主公在隔离测试副本人工手测验收且未冒充通过、当前仍为 Draft PR 待手测与审阅收尾）；#18 历史 `62` 项测试与当时 `10`–`85` 子脚本范围记录（第 29 行及返修收口历史行）不改写，不改动其他待办状态口径。
+- `roadmap.md`：仅更新当前状态描述与 #23 增量交付记录（当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`；详情与多选摘要根容器改用 `List`（任务行列表保持 `ScrollView + LazyVStack`）；如实写明 `swift test` 78 项全绿（含新增 16 项）、`Scripts/check.sh` 含 `80`/`85`/`90` 已在解锁会话完整一次运行 exit 0、R1–R4 用真实 `CGEvent` 实测通过、300 条批量性能表述（实测毫秒级）及 H0 `HostingScrollView.PlatformGroupContainer` 重写 `hitTest` 与约 53pt AX 几何偏移根因；明确脚本 D/G 全量合成事件矩阵未完整执行（D1–D15 与其余 G 场景脚本合成事件未全量跑完、未冒充脚本通过）、改由主公人工真实鼠标手测替代且主公人工手测全部通过（外部删除后按 `⌘R` 刷新属既定设计口径并已实测确认），并记录集中代码审阅与定点返修（`b333a6d`、`e9859f6`）及最终 `Scripts/check.sh` 完整复跑 exit 0 已完成）；#18 历史 `62` 项测试与当时 `10`–`85` 子脚本范围记录（第 29 行及返修收口历史行）不改写，不改动其他待办状态口径。
 
 补充各文件的落位与一致性细节：
 
@@ -3614,7 +3622,7 @@ Scripts/build-app.sh
 - 在本文末尾追加「## 执行记录（实现阶段回填）」小节，逐 Cycle 粘贴真实红命令与失败关键行、绿命令与 `swift test` 实测行（含最终测试数与性能实测 ms）、`Scripts/check.sh` 与 `90/85/70` 结果、GUI 核对通过编号与截图目录（仓库外 `/tmp` 路径）。
 - 在设计文档末尾新增「## 实现与偏差记录（实现阶段回填）」，记录相对设计的任何合理偏差（如 `listRowInsets` 视觉微调数值）及原因；若契约无偏差明确写「契约无偏差，全部签名/CLI/白名单/测试名按契约实现」。
 
-### - [ ] Step 10.3（全量门禁、白名单与禁改文件机器核对）
+### - [x] Step 10.3（全量门禁、白名单与禁改文件机器核对）
 
 先运行全量命令：
 
@@ -3632,6 +3640,8 @@ grep -A1 CFBundleShortVersionString Scripts/build-app.sh | grep -q '0.1.0'
 ```
 
 > 阶段 A 执行注记（2027-01-02）：下方 Python 白名单/禁改脚本（输出 `WHITELIST_OK`）、“6 份文档不含本机用户目录绝对路径”检查（正则见 Step 10.3 命令，此处避免直接嵌入该字面串）、`git diff --check`、`git diff --cached --check`、`0.1.0`/`CFBundleShortVersionString` 版本断言均已实测 exit 0；`swift build`、`swift test`（78 项）、`swift build --product LoveLifeDesktop`、`Scripts/build-app.sh` 均 exit 0。`Scripts/check.sh`（含 `80` GUI 启动）因屏幕锁定顺延至解锁会话执行，未跑通前本 Step 保持未勾选。
+
+> 最终实测注记（2027-01-02）：上方阶段 A 注记为锁屏时历史记录。最终文档回填提交上已机器实测通过：`Scripts/check.sh` 完整一次 exit 0（含 `swift build`、`swift test` `Test run with 78 tests passed`、全部 `check.d` 子脚本含 `80`/`85`/`90` 及总结行 `CLI JSON, persistence, integrity and exit codes passed.`），`swift build` exit 0，下方 `WHITELIST_OK` 白名单/禁改 Python 核对、Step 7.2/9.2 静态 Python 检查、`git diff --check fa1d66e HEAD` 与 `! grep -R -F '|| true' Scripts/check.d` 均 exit 0 通过，故补勾 `- [x]`。
 
 白名单计数核对式：23 = 5 新建 + 12 源码/脚本 + 6 文档（即新建 5 个、修改源码与脚本 12 个、修改文档 6 个，共 23 个允许路径）
 
@@ -3712,6 +3722,8 @@ print("WHITELIST_OK", len(changed), "changed paths, all within 23 allowed paths"
 **涉及文件**：仓库内只更新白名单内需要回填实测值的文档/计划勾选（见 Step 10.2，若已在 Task 10 回填则本步只核对无新增未验证夸大）；所有 GUI 工具、截图、临时数据库与 PR 正文草稿一律写在仓库外 `/tmp` 临时目录，**绝不 `git add` 仓库外文件、绝不把截图或 `.sqlite` 放进仓库**。
 
 ### - [ ] Step 11.1（安全闸：屏幕解锁与权限检查 + 编译 GUI 工具到 `/tmp`）
+
+> 最终验收注记（2027-01-02）：R1–R4 脚本实测期间已在解锁会话使用编译至 `/tmp` 的 GUI 驱动工具；本 Step 作为完整脚本化 GUI 矩阵前置步骤保持 `- [ ]` 不勾选，后续完整矩阵的桌面交互验收已由主公人工真实鼠标验收通过替代，脚本未全量执行。
 
 屏幕锁定下 AX 只能读到锁屏代理元素（本阶段收尾实测当屏幕锁定 `CGSSessionScreenIsLocked=1`、`loginwindow` 前置时，连未改动的基线 App 也读不到窗口内容）。因此编译 `gui_driver`、`axq`、`axact` 三个 Swift 工具并准备 `gcheck.py`（`axact.swift` 为本轮新增源码，以本步骤 `swiftc` 编译通过为准，其余三个工具源码已在第一阶段验证；`axq` **刻意不提供 `AXPress`/`press` 子命令**，从工具层面防止用 `AXPress` 冒充被测鼠标点击）：
 
@@ -4359,6 +4371,8 @@ if __name__ == "__main__":
 
 ### - [ ] Step 11.2（隔离库构建首启、停止/启动当前目录块与生命周期规则）
 
+> 最终验收注记（2027-01-02）：脚本化矩阵的固定生命周期块未全量执行（主公手测使用按 `e9859f6` 独立构建签名的隔离副本 `LL23手测副本`、独立 Bundle ID `local.lovelife.manualtest` 与完全隔离的临时数据目录），已由主公人工真实鼠标验收通过替代，脚本未全量执行，本 Step 保持 `- [ ]` 不勾选。
+
 统一启停规则：所有 GUI 测试实例的初始首启、同库重启、换库测试与收尾进程终止，都严格按下方四个块及组合规则执行（与设计文档 §9.3 中的这一套块和散文**逐字相同**）。执行前先按 Step 11.1 导出 `AXQ_BIN`、`GUI_DRIVER_BIN` 与 `AXACT_BIN`。
 
 **初始构建与全新环境首启块**（首次构建与准备全新隔离库并首启一次）：
@@ -4471,6 +4485,8 @@ for i in $(seq 1 8); do "$LL_CLI" --json add "G38日计划虚构 $i" --date "$TO
 
 ### - [ ] Step 11.3（完整 GUI 核对矩阵——全部通过才可写「GUI 全过」）
 
+> 最终验收注记（2027-01-02）：G01–G34、G36–G39 脚本合成事件全量矩阵未完整执行（不写为「G01–G39 脚本全部通过」），已由主公人工真实鼠标验收通过替代，脚本未全量执行。主公人工手测全部通过（覆盖 Shift/⌘ 组合与时机、右键/批量删除、自动备份与整库恢复回滚、关联保护、归档只读、最小窗口等核心项；外部删除后按 `⌘R` 刷新属既定设计口径并已实测确认），本 Step 保持 `- [ ]` 不勾选。
+
 前置：本矩阵所有项都必须在屏幕解锁且 `axq session` 输出 `locked=0 trusted=1` 时执行（锁屏安全闸未过则停在此处向 Siri 报告，绝不锁屏注入事件或退回 `AXPress` 冒充）。Task 8 的 D1–D15 完整详情控件子矩阵在本矩阵验收中同样必须复跑通过（视为 G01/G08 的组成部分）。执行下表时逐项记录「通过 / 未通过及原因」，并把要求的截图存进 `$LL_SHOT_DIR`。表中的「删前记录」指先用 `g cli status` 记录 `taskCount`、用 `g cli task <id>` 确认目标存在。任何一步与预期不符立即停止后续破坏性断言，先定位原因回到对应 TDD 任务修复后从失败项重测。
 
 矩阵编号范围说明：G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目）（34 个 G01–G34 正编号 + G36–G39 四个正编号 + 1 个 G21b = 39 项场景条目；G38-a 与 G38-b 为 G38 内子项）。
@@ -4528,6 +4544,8 @@ for i in $(seq 1 8); do "$LL_CLI" --json add "G38日计划虚构 $i" --date "$TO
 以上 G01–G34、G36–G39（含 G21b 与 G38 子项；G35 编号留空未使用，共 39 项场景条目）全部执行完毕后，在计划中记录每项结果与 `$LL_SHOT_DIR` 实际路径；若有任何项未通过，修复并复测对应项，未通过项不得写成通过。确认用户正式 App 仍在运行且日常库未被改动（只读查看 `ls -l` mtime，不对日常库执行任何写 SQL）。
 
 ### - [ ] Step 11.4（提交、按授权推送/Draft PR、发送 `worker_done` 并停止）
+
+> 最终验收注记（2027-01-02）：本地实现提交与 Draft PR #25（`https://github.com/Steph36644/LoveLife/pull/25`）已建立，主公手测定稿代码 HEAD 为 `e9859f6a2238dc5d3973a5dce4fe72ebeef2f1d3`（其后仅有文档验收回填提交），主公人工手测与集中代码审阅/返修均已完成；相关剩余桌面交互已由主公人工真实鼠标验收通过替代，脚本未全量执行。按本轮纪律未执行 push、未转 Ready、未合并、未关 Issue #23，脚本截图补齐与推送/合并留待主公另行决定，本 Step 保持 `- [ ]` 不勾选。
 
 1. 提交前自检（在仓库根目录执行）：
 
@@ -4651,3 +4669,13 @@ gh pr create --repo Steph36644/LoveLife --draft --base main \
 - 定点返修 6 项均只落在 23 个白名单路径内：① 删除 `TaskSelectionStateTests.swift` 末尾多余空行（不改测试代码与断言）；② `PlannerStore.refresh()` 返回类型改 `Bool?`（`generation != refreshGeneration` 处 `return nil`，成功 `true`，真实失败 `false`），`confirmPendingDelete` 删除成功仅在 `refreshed == false` 时 prune 已删 ID 与写 stale 横幅、抛错仅在 `refreshed == false` 写「永久删除失败，本次未删除任何任务；且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取。」+ `detailText`、其余（`true`/`nil`）写「永久删除失败，本次未删除任何任务：」+ `detailText`（均直接写 `errorMessage`；Core `deleteTasks` 单事务整体 ROLLBACK 含 `notFound` 零提交已读码确认），`ProtectionMenuView.restore` 刷新判断改 `if refreshed != false, store.errorMessage == nil`（`true`/`nil` 均不误报刷新失败，后续补充 commit 已由 `== true` 细化为 `!= false`）；③ `PlannerStore` 增 `lastRenderedDeleteItems` 与 `displayDeleteItems`，`PlannerView` 弹窗 title/message 读 `store.displayDeleteItems`，确认按钮闭包仍为 `let snapshot = store.pendingDeleteItems`；④ 三处 `.disabled` 与 `restore` 守卫加 `store.isSavingReview`，`resetAfterBackupRestore()` 递增 `reviewSaveGeneration`、复位 `isSavingReview = false` 并清空复盘草稿/周期键/`reviewBaselineText`，`restore` 随后 `refresh()` 从恢复库载入复盘、无旧草稿回写风险；⑤ `makeDeleteSafetyBackup` 清理循环加 `guard old.url.path != info.path else { continue }`；⑥ `architecture.md` 删除行 `0`/`-- -1`（`not_found`）与 `delete -1`（`usage`）规则修正、`roadmap.md` #23 实测与未手测口径更新（保留 #18 历史 `62` 与当时 `10`–`85` 行不改）。
 - 同步更新了 Step 7.1/7.2 静态断言（`func refresh() async -> Bool?` 且不存在 `func refresh() async -> Bool {`，并校验 `displayDeleteItems`/`lastRenderedDeleteItems`）、G07/G39 文本、白名单表行与 Step 10.1 回写口径；设计与计划 22 个共享 Swift 代码块同步更新且逐字一致。
 - 返修验证纪律：未启动任何 GUI App，未运行 `Scripts/build-app.sh`/`Scripts/install-app.sh`/`Scripts/check.sh`/`80` 或任何鼠标键盘/截图/AX 写操作；`swift build`、`swift test`、`lovelife` CLI 脚本全部显式使用隔离临时 `LOVELIFE_DATA_DIR` 并在测后清理。Step 10.3 的 `WHITELIST_OK` Python 白名单核对、Step 7.2/9.2 Python 静态检查均在提交后实跑通过；`Scripts/check.sh` 含 `80` 的一次完整 exit 0 为解锁会话既有实测记录（本次返修按纪律未重跑 GUI `80`/`check.sh`）。
+
+### 主公人工桌面验收与代码审阅收尾结论（2027-01-02）
+
+- **定稿版本与代码集中审阅返修**：代码集中审阅与定点返修已完成，主公手测定稿代码 commit 为 `e9859f6a2238dc5d3973a5dce4fe72ebeef2f1d3`（返修 commit `b333a6d`、`e9859f6` 已修完 `git diff --check` 空白门禁、`refresh() -> Bool?` 取代态误报、弹窗 `displayDeleteItems` 关窗渲染保护、恢复复盘竞态保护、备份裁剪跳过当前份与文档口径）。此后仅有文档验收结果回填提交，无产品代码改动；版本保持 `0.1.0`、`schemaVersion`/`user_version` 保持 2、`PlannerError` 保持 18 个 case。
+- **自动门禁结果**：全量 `swift test` 78 项通过（原基线 62 项零改动 + 新增 16 项），纯 CLI 子脚本 `60`/`70`/`85`/`90` 通过，桌面真实鼠标脚本已测通过 R1–R4（标题连续点击、右键菜单、单条确认删除+自动备份、五类视图右键），`git diff --check fa1d66e HEAD` exit 0、23 路径白名单核对通过。最终文档回填提交上完整实跑 `Scripts/check.sh` exit 0（日志含 `Test run with 78 tests passed` 与末尾总结行 `CLI JSON, persistence, integrity and exit codes passed.`），`swift build` exit 0，Step 7.2/9.2/10.3 静态与白名单 Python 检查均 exit 0，`! grep -R -F '|| true' Scripts/check.d` 通过（Step 10.3 据此补勾 `- [x]`）。
+- **主公人工桌面手测环境与结论**：主公人工手测全部通过（覆盖清单中的 Shift/⌘ 组合、右键/批量删除、自动备份恢复、关联保护、归档只读、最小窗口等核心项）；外部删除后按 `⌘R` 刷新属既定设计口径并已实测确认。实测时间为 2027-01-02 上午约 09:16–09:40；环境为主公使用协调者按 `e9859f6` 构建并独立签名的隔离测试副本（独立 Bundle ID `local.lovelife.manualtest`、显示名 `LL23手测副本`），连接完全隔离的临时数据目录（预置 222 条收集箱 `测试-`/`保留-` 对照任务及清单、日周月、关联、逾期、归档样例），全程未触碰默认日常库与 `/Applications` 正式 App。
+- **主公人工手测覆盖明细**：Shift/⌘ 物理修饰键组合与时机（含冷启动 Shift、范围连选、跳选剔除、多选保护）、标题单击与首屏详情删除入口、右键取消与单条确认删除（含关窗不闪 0 文案检查）、右键批量删除与计数一致、删除前自动备份生成与「从备份恢复」整库回滚（备份后新增项被回滚）、详情关联跳转后刷新不误清与 `List` 内 Toggle/Picker/DatePicker/弹窗可点、输入框 `⌘A` 不抢焦点、删除目标/父任务只解除归属而不连带删日行动与子任务、已归档只读禁用提示、最小窗口布局与大清理体验。
+- **`⌘R` 外部删除刷新口径说明**：主公在测试过程中通过终端 `lovelife delete` 外部删除后观察到界面行仍在，经核实为「CLI 外部写入后桌面按设计需刷新（`⌘R`）重读」的预期缓存刷新口径；主公按下 `⌘R` 后该行立即消失，确认非缺陷。主公最终明确确认「手测全部通过」（原话确认刷新后消失、手动删除无误、手测全部通过）。
+- **脚本 D/G 全量未执行边界（诚实区分）**：脚本 D1–D15 与剩余 G 合成事件矩阵（及 R5–R6 脚本项）因窗口跨桌面 Space 激活受限、测试驱动器占用鼠标影响负责人使用电脑而未全量执行，中止时产品代码零改动。**脚本 D/G 全量合成事件矩阵未完整执行，改由主公人工真实鼠标手测替代并通过**，不写为「G01–G39 脚本全部通过」，也不把任何未以脚本执行的矩阵项勾选为脚本 `- [x]`。
+- **计划勾选与视觉参数最终口径**：计划中 D/G 合成事件相关 Step（Step 8.1、8.2、9.2、11.1、11.2、11.3）及未单独全量脚本化勾选的 Step 6.4、11.4 均保持 `- [ ]` 不勾选，并已在旁边注明「已由主公人工真实鼠标验收通过替代，脚本未全量执行」（Step 6.4/11.4 另注明自动门禁或提交/PR 实际状态）；唯一补勾 `- [x]` 的是已机器实测通过的静态/白名单检查步骤 Step 10.3。`listRowInsets` 最终保持 `EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)` 未微调，主公人工手测已核对首屏入口与最小窗口布局通过。上方阶段 A 锁屏期的「GUI 未验证边界/待解锁/顺延」注记均为当时历史记录，最终验收状态以本小节为准。Draft PR #25 保持 Draft，本轮回填不 push，转 Ready、合并与 Issue #23 关闭均留待主公决定。
