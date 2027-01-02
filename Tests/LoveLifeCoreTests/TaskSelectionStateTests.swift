@@ -125,4 +125,3 @@ struct TaskSelectionStateTests {
         #expect(state.anchorID == nil)
     }
 }
-

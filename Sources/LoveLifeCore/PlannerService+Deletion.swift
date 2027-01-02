@@ -155,6 +155,7 @@ extension PlannerService {
                 return lhs.url.lastPathComponent > rhs.url.lastPathComponent
             }
             for old in candidates.dropFirst(keepCount) {
+                guard old.url.path != info.path else { continue }
                 try? fileManager.removeItem(at: old.url)
                 try? fileManager.removeItem(atPath: old.url.path + "-wal")
                 try? fileManager.removeItem(atPath: old.url.path + "-shm")

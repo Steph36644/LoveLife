@@ -114,8 +114,8 @@
 | 已确认根因 | 本文设计修复机制（对应章节） |
 | --- | --- |
 | H0：Inspector `ScrollView` 内按钮对真实鼠标点击不响应 | `TaskDetailView` 与新建 `TaskSelectionSummaryView` 根均改为 `List` `.listStyle(.plain)` 承载卡片行（§5.1、§5.2），经模式 6 小样验证 AX 中心真实点击全链路通过；GUI 验收硬性要求被测入口用真实鼠标事件点击，禁用 `AXPress` 替代（§9.3） |
-| 线索 A2/A3：确认闭包静默 `guard` 早退、无反馈关窗 | 按钮闭包同步捕获快照传给 `confirmPendingDelete(items:)`，点击后系统弹窗立即关闭，按钮 `.disabled(store.isBusy)`；函数内所有防御分支（忙碌/变只读/备份失败/删除失败/空目标）都有明确 `setError` 可见错误文案显示在主区常驻横幅（Inspector 详情/摘要删除区就近同步显示），绝不无反馈早退；删除失败按 `refresh()` 返回值决定是否写「已刷新列表」，刷新失败保留 `isShowingStaleData`（§5.4、§5.5） |
-| 线索 A4：失败不刷新、残留已删行与旧计数；`refresh` 清错误顺序 | 删除失败分支先 `await refresh()` 移除外部已删残留行与修剪选中集，再 `setError(...)` 显示错误（§5.5）；Core 严格原子保证失败即 0 删除 |
+| 线索 A2/A3：确认闭包静默 `guard` 早退、无反馈关窗 | 按钮闭包同步捕获快照传给 `confirmPendingDelete(items:)`，点击后系统弹窗立即关闭，按钮 `.disabled(store.isBusy)`；函数内所有防御分支（忙碌/变只读/备份失败/删除失败/空目标）都有明确可见错误文案显示在主区常驻横幅（Inspector 详情/摘要删除区就近同步显示 `store.errorMessage`），绝不无反馈早退；删除失败按 `refresh()` 三态返回值（`true`/`false`/`nil`）区分是否提示列表刷新失败，真实刷新失败保留 `isShowingStaleData`（§5.4、§5.5） |
+| 线索 A4：失败不刷新、残留已删行与旧计数；`refresh` 清错误顺序 | 删除失败分支先 `await refresh()` 尝试移除外部已删残留行与修剪选中集，再写 `errorMessage` 显示错误（真实刷新失败时直接写 `errorMessage` 保留 `isShowingStaleData`，被取代时不写失败横幅，§5.5）；Core 严格原子保证失败即 0 删除 |
 | 线索 B：入口深埋 `y=1343`、只读无就近原因 | 删除入口移入首屏「状态与时间」区 `Divider` 独立行，就近显示三态原因文案（含只读原因与自动备份说明）（§5.1）；行右键同步提供就近入口（§4.5） |
 | 线索 C1：标题 `.textSelection` 吞点击 | 移除标题 `.textSelection(.enabled)`，保留整行 `.contentShape(Rectangle())` 与 `onTapGesture`；高亮改读 `taskSelection.selectedIDs`（§4.4） |
 | 线索 C2：加载期旧详情驻留、复盘保存阻塞下删错、弹窗跨目标改 ID | `selectTask` 在 `await` 之前立即置 `isLoadingDetail = true` 并清空 `selectedTaskDetail`、设定 `selectedTaskID`（§5.5）；Inspector 仅在详情 ID 与 `selectedTaskID` 匹配且非多选/非加载时渲染 `TaskDetailView`（§5.3）；弹窗改为请求时冻结 `pendingDeleteItems`（含 `id` 与 `title` 快照）并显示任务 ID/数量，确认只读该快照（§5.4、§5.5）；切侧栏取消未确认弹窗 |
@@ -595,7 +595,7 @@ Button {
 | 详情 / 多选摘要删除按钮 | 详情对当前 `task.id` 调 `requestDeleteConfirmation(ids: [task.id])`；摘要只在 `count > 1` 出现 | 摘要标题 `删除 \(store.batchDeleteTargetIDs.count) 个任务…`，点击传 `store.batchDeleteTargetIDs` | **禁用**并就近显示只读原因文案 |
 | 详情内关联行动/子任务按钮、周/月关联行动按钮与右键「查看详情」 | 调 `openRelatedTaskDetail(id:)`：`taskSelection.reset()` 清空行选中并展示目标详情；后续 `⌘R`/激活刷新不清除详情（G36） | 从多选摘要切去关联详情前摘要先退出（因 `taskSelection.reset()`） | 只读详情内跳转查看关联详情允许（查看行为） |
 | 侧栏 `select(_:)` 切视图 | 同左 | **在第一个 `await` 前先 `cancelPendingDelete()` 关闭并清理弹窗**；保留 `navigationGeneration` 代际守卫，`saveDirtyReviewIfNeeded()` 失败则停留原视图（弹窗已关闭）；保存成功后同步原子清空 `taskSelection`、`selectedTaskID`、`selectedTaskDetail`、`isLoadingDetail` 并关闭 Inspector，再切 `selection` 并 `refresh()` | 同左（G32/G28 核对） |
-| `⌘R` / 自动刷新 `refresh()`（返回 `Bool`） | 刷新当前视图数据；`selectedTaskID` 对应详情任务若 `notFound` 才按 `wasNotFound` 分支清空详情并关闭 Inspector；其余详情（含关联跳转详情）保留 | 只修剪 `taskSelection`（移除当前列表不存在的 ID）；修剪前 `previousCount > 1` 且修剪后剩 1 项时显式加载该唯一剩余项详情（G37）；多选仍 >1 时显示摘要但**不强行改 `isInspectorPresented`** | 同左；弹窗开着按 `⌘R` 不清除弹窗或已捕获快照（G04） |
+| `⌘R` / 自动刷新 `refresh()`（返回 `Bool?`：`true` 成功 / `false` 真实失败 / `nil` 被更新代际取代） | 刷新当前视图数据；`selectedTaskID` 对应详情任务若 `notFound` 才按 `wasNotFound` 分支清空详情并关闭 Inspector；其余详情（含关联跳转详情）保留 | 只修剪 `taskSelection`（移除当前列表不存在的 ID）；修剪前 `previousCount > 1` 且修剪后剩 1 项时显式加载该唯一剩余项详情（G37）；多选仍 >1 时显示摘要但**不强行改 `isInspectorPresented`** | 同左；弹窗开着按 `⌘R` 不清除弹窗或已捕获快照（G04） |
 | 备份恢复（`ProtectionMenuView`） | 恢复确认弹窗展示期间删除入口亦受 `isBusy` 等约束 | 恢复成功后、刷新前调 `resetAfterBackupRestore()` 清空多选/弹窗/旧详情并关闭 Inspector（与 `⌘R` 语义完全不同，G39） | 菜单与确认按钮在 `isBusy` 或删除弹窗展示时禁用；守卫失败显示可见 `notice` |
 
 ### 4.8 归档只读统一规则（与 #20 §6.4 一致）
@@ -881,7 +881,7 @@ PlannerView.swift 两处行替换（均为精确整行/子串替换，动作与�
 
 ### 5.4 窗口根唯一 `.confirmationDialog`（快照参数传递、无静默早退）
 
-确认弹窗的关闭与快照时序（消除「窗关了却什么都没删」竞态）：点击 `.confirmationDialog` 的「永久删除」按钮后，沿用 SwiftUI 系统行为**立即关闭弹窗**；按钮 action 闭包内第一行同步执行 `let snapshot = store.pendingDeleteItems` 捕获值类型数组副本，再排入 `Task { await store.confirmPendingDelete(items: snapshot) }`；随后系统关窗回调 `Binding.set(false)` → `cancelPendingDelete()` 把 Store 上的 `isDeleteConfirmationPresented` 置 false 并清空 `pendingDeleteItems`，这一 UI 状态清理**绝不影响**已经作为参数值传递出去的 `snapshot`（Swift 值语义数组拷贝）。`confirmPendingDelete(items:)` 全程只读参数 `items` 与函数开头计算出的局部常量 `ids`（在任何 `await` 之前生成），不回读 Store 的 `pendingDeleteItems`。`cancelPendingDelete()` 仅负责清理弹窗 UI 展示状态，由「取消」按钮与 `isPresented` 绑定 setter 调用，也可在恢复备份等清理流程中安全复用。点击确认后无论成功还是失败，结果都通过主区常驻错误/过期数据横幅反馈（Inspector 打开显示详情或摘要时，对应删除区下方也会同步显示 `store.errorMessage` 红字），失败可在重新选择目标后再次发起删除。
+确认弹窗的关闭与快照时序（消除「窗关了却什么都没删」竞态）：点击 `.confirmationDialog` 的「永久删除」按钮后，沿用 SwiftUI 系统行为**立即关闭弹窗**；按钮 action 闭包内第一行同步执行 `let snapshot = store.pendingDeleteItems` 捕获值类型数组副本，再排入 `Task { await store.confirmPendingDelete(items: snapshot) }`；随后系统关窗回调 `Binding.set(false)` → `cancelPendingDelete()` 把 Store 上的 `isDeleteConfirmationPresented` 置 false 并清空 `pendingDeleteItems`，这一 UI 状态清理**绝不影响**已经作为参数值传递出去的 `snapshot`（Swift 值语义数组拷贝）。`confirmPendingDelete(items:)` 全程只读参数 `items` 与函数开头计算出的局部常量 `ids`（在任何 `await` 之前生成），不回读 Store 的 `pendingDeleteItems`。`cancelPendingDelete()` 仅负责清理弹窗 UI 展示状态，由「取消」按钮与 `isPresented` 绑定 setter 调用，也可在恢复备份等清理流程中安全复用。点击确认后无论成功还是失败，结果都通过主区常驻错误/过期数据横幅反馈（Inspector 打开显示详情或摘要时，对应删除区下方也会同步显示 `store.errorMessage` 红字），失败可在重新选择目标后再次发起删除。弹窗 `title` 与 `message`（`deleteConfirmationTitle`/`deleteConfirmationMessage`）改用 `store.displayDeleteItems`（`pendingDeleteItems` 非空时取 `pendingDeleteItems`，为空时回退最近一次非空目标快照 `lastRenderedDeleteItems`）渲染，避免点击确认/取消后 `cancelPendingDelete()` 清空 `pendingDeleteItems` 时在系统关窗动画期间闪显「永久删除这 0 个任务？」或「0 个任务（ID：）」；「永久删除」按钮闭包仍原样为 `let snapshot = store.pendingDeleteItems` + `Task { await store.confirmPendingDelete(items: snapshot) }`，绝不回读 `displayDeleteItems`。
 
 ```swift
 // Sources/LoveLifeDesktop/PlannerView.swift
@@ -908,13 +908,14 @@ PlannerView.swift 两处行替换（均为精确整行/子串替换，动作与�
 
 // B) 以下两个计算属性放在 struct PlannerView 内、body 外（普通计算属性，非 @ViewBuilder 闭包）：
 private var deleteConfirmationTitle: String {
-    store.pendingDeleteItems.count == 1
+    let items = store.displayDeleteItems
+    return items.count == 1
         ? "永久删除这个任务？"
-        : "永久删除这 \(store.pendingDeleteItems.count) 个任务？"
+        : "永久删除这 \(items.count) 个任务？"
 }
 
 private var deleteConfirmationMessage: String {
-    let items = store.pendingDeleteItems
+    let items = store.displayDeleteItems
     let idPreview = items.prefix(5).map { String($0.id) }.joined(separator: ", ")
         + (items.count > 5 ? ", …" : "")
     let firstParagraph: String
@@ -946,6 +947,7 @@ var taskSelection = TaskSelectionState()
 var isLoadingDetail = false
 var isDeleteConfirmationPresented = false
 var pendingDeleteItems: [PendingDeleteItem] = []
+var lastRenderedDeleteItems: [PendingDeleteItem] = []
 
 // PlannerStore 新增/保留的方法签名（完整实现见下方实现块）
 func handleRowClick(id: Int64, orderedIDs: [Int64], shift: Bool, command: Bool) async
@@ -961,7 +963,7 @@ func cancelPendingDelete()
 func displayTitle(for id: Int64) -> String
 func selectTask(_ id: Int64?) async
 func select(_ item: SidebarItem) async
-@discardableResult func refresh() async -> Bool
+@discardableResult func refresh() async -> Bool?
 
 // 私有辅助方法签名（私有收敛枚举与实现均在下方实现块完整给出）
 private func clearDetailFields()
@@ -1015,6 +1017,10 @@ var batchDeleteTargetIDs: [Int64] {
 }
 
 var selectedTaskIDs: Set<Int64> { taskSelection.selectedIDs }
+
+var displayDeleteItems: [PendingDeleteItem] {
+    pendingDeleteItems.isEmpty ? lastRenderedDeleteItems : pendingDeleteItems
+}
 
 private func clearDetailFields() {
     detailGeneration += 1
@@ -1185,12 +1191,19 @@ func select(_ item: SidebarItem) async {
 // 备份恢复专用清理：在 restoreBackup 成功后、refresh() 前调用
 func resetAfterBackupRestore() {
     detailGeneration += 1
+    reviewSaveGeneration += 1
+    isSavingReview = false
     cancelPendingDelete()
+    lastRenderedDeleteItems = []
     taskSelection.reset()
     isLoadingDetail = false
     selectedTaskID = nil
     selectedTaskDetail = nil
     isInspectorPresented = false
+    reviewDraft = ""
+    reviewDraftPeriod = nil
+    reviewDraftPeriodKey = nil
+    reviewBaselineText = ""
 }
 
 func requestDeleteConfirmation(ids: [Int64]) {
@@ -1198,6 +1211,7 @@ func requestDeleteConfirmation(ids: [Int64]) {
     let unique = ids.filter { seen.insert($0).inserted }
     guard !unique.isEmpty else { return }
     pendingDeleteItems = unique.map { PendingDeleteItem(id: $0, title: displayTitle(for: $0)) }
+    lastRenderedDeleteItems = pendingDeleteItems
     clearError()
     isDeleteConfirmationPresented = true
 }
@@ -1236,11 +1250,11 @@ func confirmPendingDelete(items: [PendingDeleteItem]) async -> Bool {
         let deletedIDs = Set(deleted.map(\.id))
         let countBeforeRefresh = taskSelection.selectedIDs.count
         let refreshed = await refresh()
-        if !refreshed {
+        if refreshed == false {
             taskSelection.prune(keeping: taskSelection.selectedIDs.subtracting(deletedIDs))
         }
         await reconcileListSelectionDetail(previousCount: countBeforeRefresh, reason: .afterBatchDelete)
-        if !refreshed {
+        if refreshed == false {
             errorMessage = "删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。"
             isShowingStaleData = hasVisibleCache
         }
@@ -1248,29 +1262,22 @@ func confirmPendingDelete(items: [PendingDeleteItem]) async -> Bool {
     } catch {
         let refreshed = await refresh()
         let detailText = error.localizedDescription
-        let message: String
-        if refreshed {
-            if let plannerError = error as? PlannerError, case .notFound = plannerError {
-                message = "部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：\(detailText)"
-            } else {
-                message = "永久删除失败，本次删除未执行完成：\(detailText)"
-            }
-            setError(message)
+        if refreshed == false {
+            errorMessage = "永久删除失败，本次未删除任何任务；且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取。\(detailText)"
         } else {
-            message = "删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。\(error.localizedDescription)"
-            errorMessage = message
+            errorMessage = "永久删除失败，本次未删除任何任务：\(detailText)"
         }
         return false
     }
 }
 ```
 
-`refresh()` 完整方法替换代码（改为返回 `Bool` 并带 `@discardableResult`，`prune` 只修剪列表选中集合并调统一收敛）：
+`refresh()` 完整方法替换代码（改为返回 `Bool?` 三态（被取代 `nil` / 成功 `true` / 真实失败 `false`）并带 `@discardableResult`，`prune` 只修剪列表选中集合并调统一收敛）：
 
 ```swift
 // Sources/LoveLifeDesktop/PlannerStore.swift 中完整替换原 refresh() 方法（整段替换，保留其余属性与方法）：
 @discardableResult
-func refresh() async -> Bool {
+func refresh() async -> Bool? {
     refreshGeneration += 1
     let generation = refreshGeneration
     let refreshingSelection = selection
@@ -1309,7 +1316,7 @@ func refresh() async -> Bool {
         }
 
         let loadedDetail = try await detail
-        guard generation == refreshGeneration else { return false }
+        guard generation == refreshGeneration else { return nil }
         todayKey = today
         self.inbox = inbox
         self.allCollections = allCollections
@@ -1349,7 +1356,7 @@ func refresh() async -> Bool {
         await reconcileListSelectionDetail(previousCount: selectionCountBeforePrune, reason: .prunedByRefresh)
         return true
     } catch {
-        guard generation == refreshGeneration else { return false }
+        guard generation == refreshGeneration else { return nil }
         isLoadingSelection = false
         errorMessage = error.localizedDescription
         isShowingStaleData = hasVisibleCache
@@ -1358,7 +1365,7 @@ func refresh() async -> Bool {
 }
 ```
 
-刷新与删除结果的状态同步口径（C2 补充）：① `refresh()` 开头记录 `let errorAtStart = errorMessage`，成功路径末尾只在 `errorMessage == errorAtStart` 时清空错误（`if errorMessage == errorAtStart { errorMessage = nil }`），用意是刷新期间若刚写入了新的删除结果/失败错误，不被旧刷新的收尾无条件 `errorMessage = nil` 覆盖。② 删除已提交成功但 `refresh()` 返回 false（可能失败或被更新 generation 取代）时，先对当前 `taskSelection` 减去本次已删的 `deletedIDs`（`prune(keeping: Set<Int64>)` 参数类型匹配）剪掉已删项，再走 `.afterBatchDelete` 统一收敛，最后写「删除已完成，但列表即时刷新未完成…」到 `errorMessage` 并设置 `isShowingStaleData = hasVisibleCache`（放在收敛之后，避免收敛中的 `selectTask` 失败走 `setError` 清掉 stale 标志）。③ 删除抛错且 `!refreshed` 时文案统一为「删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。」+ `error.localizedDescription`（不武断断定是刷新失败，直接写 `errorMessage` 保留原 `isShowingStaleData`）。④ `PlannerView` 顶部 stale 横幅 `Label` 改为优先显示 `store.errorMessage`（为空才回退通用文案），因此删除失败且 stale 横幅显示时，用户能在横幅看到具体删除结果文本而非只有通用橙字（G07 一并核对）。
+刷新与删除结果的状态同步口径（C2 补充，代码审阅返修三态口径）：① `refresh()` 开头记录 `let errorAtStart = errorMessage`，成功路径末尾只在 `errorMessage == errorAtStart` 时清空错误（`if errorMessage == errorAtStart { errorMessage = nil }`），用意是刷新期间若刚写入了新的删除结果/失败错误，不被旧刷新的收尾无条件 `errorMessage = nil` 覆盖。② `refresh()` 返回 `Bool?` 三态：do 与 catch 中所有 `generation != refreshGeneration` 的提前返回均为 `return nil`（已被更新的刷新取代），成功末尾 `return true`，真实 catch 失败 `return false` 并置 `isShowingStaleData = hasVisibleCache`。③ 删除已提交成功但 `refresh()` 返回 `false`（仅真实刷新失败）时，先对当前 `taskSelection` 减去本次已删的 `deletedIDs`（`prune(keeping: Set<Int64>)` 参数类型匹配）剪掉已删项，再走 `.afterBatchDelete` 统一收敛，最后写「删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。」到 `errorMessage` 并设置 `isShowingStaleData = hasVisibleCache`（放在收敛之后，避免收敛中的 `selectTask` 失败走 `setError` 清掉 stale 标志）；当 `refresh()` 返回 `nil`（已被更新的刷新取代）时不做该 `deletedIDs` prune、不写该橙色错误/陈旧横幅，交给更新的刷新自行管理状态。④ 删除抛错分支先 `let refreshed = await refresh()`：`confirmPendingDelete(items:)` 统一调用 `service.deleteTasks(ids:)`，Core 经 `withStoreTransaction`/`withTransaction` 在单个 `BEGIN IMMEDIATE` 事务内执行、任一抛错（含写前预检 `notFound` 与事务内 `notFound`）均 `ROLLBACK` 零提交，因此「本次未删除任何任务」对所有抛错路径成立。仅当 `refreshed == false`（真实刷新失败）时写 `永久删除失败，本次未删除任何任务；且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取。\(detailText)`；`refreshed` 为 `true` 或 `nil` 时写 `永久删除失败，本次未删除任何任务：\(detailText)`（`detailText = error.localizedDescription`，`nil` 表示被更新刷新取代，不声称刷新失败）。两个分支均直接写 `errorMessage` 而不调用会把 `isShowingStaleData` 清 `false` 的 `setError`，保留真实失败时 `refresh()` 设置的 stale 状态，也不覆盖更新刷新的状态。⑤ `PlannerView` 顶部 stale 横幅 `Label` 改为优先显示 `store.errorMessage`（为空才回退通用文案），因此删除失败且 stale 横幅显示时，用户能在横幅看到具体删除结果文本而非只有通用橙字（G07 一并核对）。
 
 时序与不变量要点：
 
@@ -1367,8 +1374,8 @@ func refresh() async -> Bool {
 - 删除确认的成功与失败都不会回读 `store.pendingDeleteItems`（全程只用入参 `items` 和其派生的 `ids`）：
   - 空目标/忙碌/确认时只读：不触碰选中与详情，直接 `setError` 给明确文案返回 false。
   - 自动备份失败（fail closed，未执行删除、库内未变）：不调 `refresh()`，直接 `setError` 给出带磁盘/权限/`Backups/AutoDelete` 排障指引的固定提示加技术原因，返回 false；原选中与详情完整保留。
-  - 删除抛错（含 `notFound`）：先 `let refreshed = await refresh()`，只有 `refreshed == true` 才在文案里写「已刷新列表」；`refreshed == false` 时文案写「且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取」，并**直接写 `errorMessage`**（不调 `setError`，避免 `setError` 把 `refresh()` 刚设置的 `isShowingStaleData = true` 覆盖回 false）。
-  - 删除提交成功：清 `goalTitleCache` 对应项，`await refresh()` 后再走 `.afterBatchDelete` 收敛（绝不在 `refresh` 前手动改 `taskSelection` 以免丢失 `previousCount` 收缩信号）；若 `refresh` 返回 false 则直接写 `errorMessage` 提示「删除已完成，但列表刷新失败…」并保留过期数据提示，返回 true（删除本身已提交）。
+  - 删除抛错（含 `notFound`；`confirmPendingDelete` 统一调 `service.deleteTasks(ids:)` 单事务整体回滚零提交，`notFound` 在写前预检或事务内抛错均触发 `ROLLBACK`）：先 `let refreshed = await refresh()`，仅 `refreshed == false`（真实刷新失败）写「永久删除失败，本次未删除任何任务；且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取。」+ `detailText`；`refreshed` 为 `true` 或 `nil`（被更新刷新取代）时写「永久删除失败，本次未删除任何任务：」+ `detailText`。两分支均**直接写 `errorMessage`**（不调 `setError`，避免把 `isShowingStaleData` 覆盖回 false）。
+  - 删除提交成功：清 `goalTitleCache` 对应项，`await refresh()` 后再走 `.afterBatchDelete` 收敛（绝不在 `refresh` 前手动改 `taskSelection` 以免丢失 `previousCount` 收缩信号）；仅当 `refresh()` 返回 `false`（真实刷新失败）时剪掉 `deletedIDs` 并直接写 `errorMessage` 提示「删除已完成，但列表即时刷新未完成…」、设 `isShowingStaleData = hasVisibleCache`，返回 true；返回 `nil`（被更新刷新取代）时不写该横幅，交由更新的刷新管理状态。
 - 点击「永久删除」后弹窗已由系统关闭，任何成功/失败结果都通过 `PlannerView` 顶部常驻横幅（`errorMessage`/`isShowingStaleData` 分支，按钮为「重新读取」）和详情/摘要删除区下方的 `store.errorMessage` 红字反馈。
 
 ### 5.6 桌面文案与模板汇总表（逐字一致基准）
@@ -1391,17 +1398,16 @@ func refresh() async -> Bool {
 | 确认弹窗 message 第一段（单条） | `将永久删除任务 #\(item.id)「\(item.title)」。永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。` |
 | 确认弹窗 message 第一段（批量） | `将永久删除这 \(count) 个任务（ID：\(idPreview)）。永久删除后不可恢复（取消任务仍会保留记录）。关联的日行动与子任务不会被删除，只会解除归属。` |
 | 确认弹窗 message 第二段（单/批量共用，以 `\n\n` 拼接） | `确认后先在本机 Backups/AutoDelete 目录生成整库备份，备份失败则不删除。「本机保护 → 从备份恢复…」会把整个数据库回滚到备份时点，不是只找回被删任务；备份之后的其他新增和修改也会一并回退，恢复前会再次确认。` |
-| `idPreview` 规则 | `items.prefix(5).map { String($0.id) }.joined(separator: ", ") + (items.count > 5 ? ", …" : "")`（弹窗中 `items` 取自 `store.pendingDeleteItems`；按钮闭包同步捕获同一份快照） |
+| `idPreview` 规则 | `items.prefix(5).map { String($0.id) }.joined(separator: ", ") + (items.count > 5 ? ", …" : "")`（弹窗 title/message 的 `items` 取自 `store.displayDeleteItems` 防关窗动画闪烁；「永久删除」按钮闭包同步捕获 `store.pendingDeleteItems` 作为快照传给 `confirmPendingDelete`） |
 | 确认弹窗确认按钮标题与角色 | `永久删除`，`role: .destructive`，`.disabled(store.isBusy)`，闭包内同步捕获 `snapshot` 后调 `confirmPendingDelete(items:)` |
 | 确认弹窗取消按钮标题与角色 | `取消`，`role: .cancel`，动作 `store.cancelPendingDelete()` |
 | 确认时目标快照为空（`items` 为空）错误文案 | `没有可删除的目标任务，本次删除未执行。` |
 | 确认时 Store 忙碌兜底错误文案 | `当前有操作正在进行，本次删除未执行，请稍后重试。` |
 | 确认时视图已变归档只读错误文案 | `当前视图已成为已归档清单只读视图，本次删除未执行，未删除任何任务。` |
 | 自动备份失败固定提示（后接换行与 `技术原因：` + `error.localizedDescription`） | `删除前自动备份失败，已中止本次删除（未删除任何任务）。请检查磁盘剩余空间，以及当前数据目录下 Backups/AutoDelete 目录的权限、是否被同名普通文件占用；处理后请重新发起删除。` |
-| 删除抛 `notFound` 且刷新成功文案 | `部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：`（后接 `detailText`） |
-| 删除抛其他错误且刷新成功文案 | `永久删除失败，本次删除未执行完成：`（后接 `detailText`） |
-| 删除抛错且 `refresh()` 返回 false 的统一文案（直接写 `errorMessage`，后接 `error.localizedDescription`） | `删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。` |
-| 删除已提交成功但 `refresh()` 返回 false 提示（写于收敛后并设 `isShowingStaleData = hasVisibleCache`） | `删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。` |
+| 删除抛错且 `refresh()` 返回 `true` 或 `nil`（刷新成功或已被更新刷新取代）的统一文案（直接写 `errorMessage`，后接 `detailText` 即 `error.localizedDescription`；含 `notFound`，Core `deleteTasks` 单事务全回滚零提交） | `永久删除失败，本次未删除任何任务：` |
+| 删除抛错且 `refresh()` 返回 `false`（真实刷新失败）的统一文案（直接写 `errorMessage` 保留 `isShowingStaleData`，后接 `detailText` 即 `error.localizedDescription`；G07 断言子串逐字一致） | `永久删除失败，本次未删除任何任务；且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取。` |
+| 删除已提交成功但 `refresh()` 返回 `false`（真实刷新失败）提示（写于收敛后并设 `isShowingStaleData = hasVisibleCache`；返回 `nil` 被更新刷新取代时不写） | `删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。` |
 | 顶部 stale 横幅文本规则 | `store.errorMessage ?? "刷新失败，当前显示上次读取结果"`（优先显示具体删除结果/错误文本而非只有通用橙字；按钮仍为「重新读取」） |
 | 主区顶部调用 `store.refresh()` 的重试按钮标题（`PlannerView` 三处统一替换） | `重新读取`（替换原 `重试`，避免误导用户以为会重试删除） |
 | 详情加载失败重试区标题与按钮 | `任务详情未加载`；按钮 `重新读取详情`（动作调 `selectTask(failedID)`） |
@@ -1409,7 +1415,7 @@ func refresh() async -> Bool {
 
 ### 5.7 备份恢复入口与多选/弹窗状态协同
 
-普通 `⌘R` 刷新与「从备份恢复…」的状态语义严格区分、互不混用：普通 `⌘R` 或 `scenePhase` 激活触发的 `refresh()` 保留待确认删除弹窗的展示状态与已捕获快照（G04 验证弹窗开着按 `⌘R` 后确认仍删锁定 ID），只修剪列表行选中集合中已不存在的 ID，且绝不清除 `openRelatedTaskDetail(id:)` 打开的关联任务详情；而备份恢复是整库回滚，成功后（`restoreBackup` 返回后、`refresh()` 前）必须调用 `store.resetAfterBackupRestore()`：递增 `detailGeneration` 使任何在途 `performDetailLoad` 代际失效、调 `cancelPendingDelete()` 关闭并清理删除确认弹窗、重置 `taskSelection` 清空列表行高亮、清空详情字段并关闭 Inspector，随后清理复盘草稿并刷新（G39 验证）。同时备份/恢复菜单按钮与恢复确认按钮在 `store.isBusy` 或删除确认弹窗展示期间禁用；`restore(from:)` 入口守卫若遇到忙碌/恢复中/删除弹窗未处理时不静默返回，而是设置可见 `notice` 与 `noticeIsError = true` 后返回。
+普通 `⌘R` 刷新与「从备份恢复…」的状态语义严格区分、互不混用：普通 `⌘R` 或 `scenePhase` 激活触发的 `refresh()` 保留待确认删除弹窗的展示状态与已捕获快照（G04 验证弹窗开着按 `⌘R` 后确认仍删锁定 ID），只修剪列表行选中集合中已不存在的 ID，且绝不清除 `openRelatedTaskDetail(id:)` 打开的关联任务详情；而备份恢复是整库回滚，成功后（`restoreBackup` 返回后、`refresh()` 前）必须调用 `store.resetAfterBackupRestore()`：递增 `detailGeneration` 使任何在途 `performDetailLoad` 代际失效、调 `cancelPendingDelete()` 关闭并清理删除确认弹窗（`pendingDeleteItems` 清空）并清空 `lastRenderedDeleteItems`（恢复场景弹窗已明确关闭，`displayDeleteItems` 同步为空）、重置 `taskSelection` 清空列表行高亮、清空详情字段并关闭 Inspector；同时 `resetAfterBackupRestore()` 递增 `reviewSaveGeneration` 作废任何在途复盘保存代际（旧回调命中 `guard generation == reviewSaveGeneration` 直接返回、不再回写草稿或 `isSavingReview`）、置 `isSavingReview = false`，并重置复盘草稿与基线（`reviewDraft = ""`、`reviewDraftPeriod = nil`、`reviewDraftPeriodKey = nil`、`reviewBaselineText = ""`），使 `hasDirtyReview` 立即为假。`ProtectionMenuView.restore` 在 `store.resetAfterBackupRestore()` 后再次把 `reviewDraft`/`reviewDraftPeriod`/`reviewDraftPeriodKey` 清空（幂等），随后 `await store.refresh()` 由 `updateReview(record:)` 从恢复后的库载入最新复盘文本写入 `reviewDraft` 与 `reviewBaselineText`（`preserveDraft` 因 `reviewDraftPeriod == nil` 必为假），保证恢复后的复盘内容与恢复库一致，且恢复前旧草稿绝不会在恢复后被当成脏草稿重新写回库（G39 验证）。同时备份/恢复菜单按钮与恢复确认按钮三处 `.disabled` 均为 `isOperating || store.isBusy || store.isDeleteConfirmationPresented || store.isSavingReview`（与恢复相关按钮禁用含 `isBusy`/`isSavingReview`/弹窗状态），`restore(from:)` 入口 Store 守卫为 `guard !isOperating, !store.isBusy, !store.isSavingReview, !store.isDeleteConfirmationPresented else`，命中时不静默返回，而是设置可见 `notice` 与 `noticeIsError = true` 后返回；`restore` 内刷新判断改为 `if refreshed == true, store.errorMessage == nil` 适配 `refresh() -> Bool?`。
 
 `ProtectionMenuView.swift` 允许修改成员的精确替换代码（已列入允许修改源码白名单）：
 
@@ -1421,9 +1427,9 @@ var body: some View {
     VStack(alignment: .leading, spacing: 4) {
         Menu("本机保护") {
             Button("备份到本机目录…") { chooseBackupDirectory() }
-                .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+                .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented || store.isSavingReview)
             Button("从备份恢复…") { chooseRestoreFile() }
-                .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+                .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented || store.isSavingReview)
         }
         .help("本地备份与恢复")
         Text("数据仅存本机 · 未加密")
@@ -1445,7 +1451,7 @@ var body: some View {
             }
             Task { await restore(from: url) }
         }
-        .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+        .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented || store.isSavingReview)
         Button("取消", role: .cancel) {
             pendingRestoreURL = nil
         }
@@ -1456,7 +1462,7 @@ var body: some View {
 
 @MainActor
 private func restore(from url: URL) async {
-    guard !isOperating, !store.isBusy, !store.isDeleteConfirmationPresented else {
+    guard !isOperating, !store.isBusy, !store.isSavingReview, !store.isDeleteConfirmationPresented else {
         notice = "当前有操作正在进行或删除确认弹窗尚未处理，本次恢复未执行，请稍后重试。"
         noticeIsError = true
         return
@@ -1475,7 +1481,7 @@ private func restore(from url: URL) async {
         store.reviewDraftPeriod = nil
         store.reviewDraftPeriodKey = nil
         let refreshed = await store.refresh()
-        if refreshed, store.errorMessage == nil {
+        if refreshed == true, store.errorMessage == nil {
             notice = "已恢复：\(result.restoredFromFileName)"
             noticeIsError = false
         } else {
@@ -1708,6 +1714,7 @@ public func makeDeleteSafetyBackup(
             return lhs.url.lastPathComponent > rhs.url.lastPathComponent
         }
         for old in candidates.dropFirst(keepCount) {
+            guard old.url.path != info.path else { continue }
             try? fileManager.removeItem(at: old.url)
             try? fileManager.removeItem(atPath: old.url.path + "-wal")
             try? fileManager.removeItem(atPath: old.url.path + "-shm")
@@ -2194,26 +2201,26 @@ G38-b 非鼠标路径规则（与计划 G38 规则原文逐字一致）：
 
 | 路径 | 允许修改范围（超出范围即违规） |
 | --- | --- |
-| `Sources/LoveLifeCore/PlannerService+Deletion.swift` | 新增 `deleteTasks`、`deleteTasksIn`、`makeDeleteSafetyBackup`；既有 `deleteTask`/`deleteTaskIn` 不动 |
+| `Sources/LoveLifeCore/PlannerService+Deletion.swift` | 新增 `deleteTasks`、`deleteTasksIn`、`makeDeleteSafetyBackup`（旧自动备份裁剪循环含 `guard old.url.path != info.path else { continue }`，绝不删本次刚生成备份）；既有 `deleteTask`/`deleteTaskIn` 不动 |
 | `Sources/LoveLifeCore/Store+Deletion.swift` | 新增 7 个批量 SQL internal helper（含文件内 `private` 分块/绑定辅助）；保留原两个单行 helper |
 | `Sources/LoveLifeCore/PlannerService+Backup.swift` | 提取 `internal writeBackup(toDirectory:fileNamePrefix:)` 与 `private reserveBackupFile(..., fileNamePrefix:)`、`removeEmptySidecars`；公开 `makeBackup` 委托 |
 | `Sources/LoveLifeCLI/CLI+Tasks.swift` | 仅替换 `case "delete"` 分支；不改 `commands`/`valueFlags`/`booleanFlags`/其他命令 |
 | `Sources/LoveLifeCLI/LoveLifeCLI.swift` | 仅替换 `usage` 字符串内 `delete` 帮助行；严禁改第 4 行 `private let version = "0.1.0"` 与 `main` |
-| `Sources/LoveLifeDesktop/PlannerStore.swift` | 多选状态、`openRelatedTaskDetail`/`batchDeleteTargetIDs`/`reconcileListSelectionDetail` 统一收敛、`selectTask` 清旧详情、`refresh() async -> Bool`、`select(_:)` 状态清空与先关弹窗、`resetAfterBackupRestore`、`confirmPendingDelete(items:)` 参数快照、`requestDeleteConfirmation`/`cancelPendingDelete`；**删除**原 `deleteTask(id:)` 桌面包装方法（Core `PlannerService.deleteTask(id:)` 保留） |
+| `Sources/LoveLifeDesktop/PlannerStore.swift` | 多选状态、`openRelatedTaskDetail`/`batchDeleteTargetIDs`/`reconcileListSelectionDetail` 统一收敛、`selectTask` 清旧详情、`refresh() async -> Bool?`（`nil` 被取代 / `true` 成功 / `false` 真实失败）、`select(_:)` 状态清空与先关弹窗、`resetAfterBackupRestore`、`confirmPendingDelete(items:)` 参数快照、`requestDeleteConfirmation`/`cancelPendingDelete`、`lastRenderedDeleteItems` 与 `displayDeleteItems` 弹窗渲染保护、`resetAfterBackupRestore()` 作废 `reviewSaveGeneration` 并重置复盘草稿基线；**删除**原 `deleteTask(id:)` 桌面包装方法（Core `PlannerService.deleteTask(id:)` 保留） |
 | `Sources/LoveLifeDesktop/TaskDetailView.swift` | 根改 `List` `.listStyle(.plain)` + `.scrollContentBackground(.hidden)` 卡片行；删除入口移入 `statusSection` 独立 `Divider` 行；移除详情内 `.confirmationDialog` 与 `deleteSection` 改调 `requestDeleteConfirmation(ids: [task.id])`；关联日行动与子任务标题按钮改调 `openRelatedTaskDetail(id:)` |
 | `Sources/LoveLifeDesktop/TaskRowView.swift` | 去标题 `.textSelection(.enabled)`、多选高亮、`consumeClickModifiers()` 与 `startMonitoringIfNeeded()`、`RowContextBridge` 右键选中桥与多选菜单、归档菜单项标题 `删除任务…（已归档只读）`、多选 >1 禁用重排/勾选/非删除写项、行级 `⌘A`/`Esc` |
-| `Sources/LoveLifeDesktop/PlannerView.swift` | `inspectorContent` 分支、`NavigationSplitView` 根唯一 `.confirmationDialog`（快照传参 `confirmPendingDelete(items:)`）、工具栏「显示详情」多选兼容、三处 `store.refresh()` 按钮文字「重试」改「重新读取」、顶部 stale 横幅 `Label` 改为 `Label(store.errorMessage ?? "刷新失败，当前显示上次读取结果", systemImage: "exclamationmark.triangle.fill")` |
+| `Sources/LoveLifeDesktop/PlannerView.swift` | `inspectorContent` 分支、`NavigationSplitView` 根唯一 `.confirmationDialog`（快照传参 `confirmPendingDelete(items:)`）、工具栏「显示详情」多选兼容、三处 `store.refresh()` 按钮文字「重试」改「重新读取」、顶部 stale 横幅 `Label` 改为 `Label(store.errorMessage ?? "刷新失败，当前显示上次读取结果", systemImage: "exclamationmark.triangle.fill")`、弹窗 `deleteConfirmationTitle`/`deleteConfirmationMessage` 改读 `store.displayDeleteItems` |
 | `Sources/LoveLifeDesktop/PeriodPlanView.swift` | `PeriodTaskRow` 展开「关联日行动」按钮点击与右键「查看详情」改调 `openRelatedTaskDetail(id:)`，并加 `.contextMenu` 单条 `删除任务…`；主周/月行复用 `TaskRowView` |
 | `Scripts/check.d/85-task-delete.sh` | 仅限第 78 行由 `expect_err 2 usage delete 1 2` 改为 `expect_err 2 not_found delete 999991 999992`，其余零改动 |
-| `Sources/LoveLifeDesktop/ProtectionMenuView.swift` | 仅限恢复状态清理调用 `store.resetAfterBackupRestore()`、备份/恢复菜单按钮与恢复确认按钮禁用条件、恢复弹窗路径/忙碌守卫的非静默 `notice` 错误提示、恢复确认弹窗文案补「整库回滚到备份时点」；不改其他逻辑 |
+| `Sources/LoveLifeDesktop/ProtectionMenuView.swift` | 仅限恢复状态清理调用 `store.resetAfterBackupRestore()`、与恢复相关按钮禁用含 `isBusy`/`isSavingReview`/弹窗状态（备份/恢复菜单按钮与恢复确认按钮 `.disabled` 均含 `isOperating`/`store.isBusy`/`store.isDeleteConfirmationPresented`/`store.isSavingReview`）、恢复弹窗路径/忙碌（含复盘保存中）守卫的非静默 `notice` 错误提示、恢复确认弹窗文案补「整库回滚到备份时点」、恢复后刷新判断适配 `refresh() -> Bool?`；不改其他逻辑 |
 
 ### 允许修改文档（6 个，含本任务 2 份）
 
 | 路径 | 允许修改范围 |
 | --- | --- |
 | `README.md` | 按设计/计划的 README 回写精确约定更新第 25 行附近删除/右键/多选与多 ID CLI 说明、写入桌面与 CLI 备份边界两句原文、第 48 行附近测试数改为实测值并补 `90` 子脚本说明；`0.1.0` 版本号与其余段落不变 |
-| `docs/architecture.md` | 更新 `@discardableResult` 原句为含 `deleteTasks`/`makeDeleteSafetyBackup` 的确定句；模型/职责说明补 `TaskSelectionState` 纯值选择模型说明；公开接口表补 `deleteTasks(ids:)` 与 `makeDeleteSafetyBackup`；备份小节补自动备份目录/前缀/20 份/整库回滚语义；CLI 表「删除」行改 `delete <id> [<id>...]`；`not_found` 行补批量缺失整批回滚；明确 `applyBatch` 不含 `delete` 与 `--fields` 仅适用 `day/week/month/range/overdue`；保持 18 个 `PlannerError` 映射与 0.1.0 不变 |
-| `docs/roadmap.md` | 仅更新当前状态描述（第 3 行附近「当前自动验收为 62 项 Swift 测试」改为本次实测值，预期 78）并在新增 #23 增量交付记录中写明当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`（现有子脚本为 `10`–`85` 加新增 `90`）；第 29、50 行属于 #18 历史交付/返修实测记录，保留当时 `62` 项与当时子脚本范围不改写，不改动其他待办状态口径 |
+| `docs/architecture.md` | 更新 `@discardableResult` 原句为含 `deleteTasks`/`makeDeleteSafetyBackup` 的确定句；模型/职责说明补 `TaskSelectionState` 纯值选择模型说明；公开接口表补 `deleteTasks(ids:)` 与 `makeDeleteSafetyBackup`；备份小节补自动备份目录/前缀/20 份/整库回滚语义；CLI 表「删除」行改 `delete <id> [<id>...]`；`not_found` 行补批量缺失整批回滚；明确 `applyBatch` 不含 `delete` 与 `--fields` 仅适用 `day/week/month/range/overdue`；保持 18 个 `PlannerError` 映射与 0.1.0 不变；CLI 删除行 ID 退出码口径写准（`0`/`-- -1` 报 `not_found`，未加 `--` 的 `-1`、非整数/溢出/0 参/未知 flag 等报 `usage`） |
+| `docs/roadmap.md` | 仅更新当前状态描述与 #23 增量交付记录（当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`；详情与多选摘要根容器改用 `List`（任务行列表保持 `ScrollView + LazyVStack`）；如实写明 `swift test` 78 项全绿（含新增 16 项）、`Scripts/check.sh` 含 `80`/`85`/`90` 已在解锁会话完整一次运行 exit 0、R1–R4 用真实 `CGEvent` 实测通过、300 条批量性能实测区间及 H0 `HostingScrollView.PlatformGroupContainer` 重写 `hitTest` 与约 53pt AX 几何偏移根因；明确保留 D1–D15 与其余 G 场景脚本合成事件矩阵未全量跑完、改由主公在隔离测试副本人工手测验收且未冒充通过、当前仍为 Draft PR 待手测与审阅收尾）；#18 历史 `62` 项测试与当时 `10`–`85` 子脚本范围记录（第 29 行及返修收口历史行）不改写，不改动其他待办状态口径 |
 | `docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md` | 仅在头部状态引用块加一行扩展说明（含指定扩展取代文案）链接本任务设计，不改动历史正文与历史验收记录 |
 | `docs/superpowers/specs/2027-01-02-lovelife-task-delete-ux-batch-design.md` | 本设计文档：实现阶段仅在末尾新增「实现与偏差记录」节记录实测偏差与实测数据（若有），契约变更须先经协调者同意并同步实施计划 |
 | `docs/superpowers/plans/2027-01-02-lovelife-task-delete-ux-batch-plan.md` | 本实施计划：实现阶段把已验证通过的 `- [ ]` 改为 `- [x]` 并回填真实红绿输出与测试实测数，不改契约内容 |
@@ -2259,7 +2266,7 @@ G38-b 非鼠标路径规则（与计划 G38 规则原文逐字一致）：
 
 白名单计数核对式：23 = 5 新建 + 12 源码/脚本 + 6 文档（即新建 5 个、修改源码与脚本 12 个、修改文档 6 个，共 23 个允许路径）
 
-白名单规模汇总：**允许新建 5 个、允许修改源码与脚本 12 个、允许修改文档 6 个**（合计 **23** 个允许路径，即 5 + 12 + 6 = 23）。经审阅定稿：`InboxView.swift`、`ListTasksView.swift`、`DayPlanView.swift` 已核实零改动足够而列入只读禁改；`Sources/LoveLifeDesktop/ProtectionMenuView.swift` 按审阅 B5 移入允许修改（仅限恢复状态清理调用、菜单/确认按钮禁用条件与非静默恢复守卫提示，用于恢复后清理多选/待删弹窗/在途详情加载）。
+白名单规模汇总：**允许新建 5 个、允许修改源码与脚本 12 个、允许修改文档 6 个**（合计 **23** 个允许路径，即 5 + 12 + 6 = 23）。经审阅定稿：`InboxView.swift`、`ListTasksView.swift`、`DayPlanView.swift` 已核实零改动足够而列入只读禁改；`Sources/LoveLifeDesktop/ProtectionMenuView.swift` 按审阅 B5 移入允许修改，并经代码审阅收尾扩展禁用/守卫含 `isSavingReview`（与恢复相关按钮禁用含 `isBusy`/`isSavingReview`/弹窗状态，非静默恢复守卫提示与恢复后复盘代际作废/基线重置配合）。
 
 文档回写的公共精确口径（与实施计划 Step 10.1 逐字相同）：
 
@@ -2275,7 +2282,7 @@ G38-b 非鼠标路径规则（与计划 G38 规则原文逐字一致）：
 
 - `architecture.md`：在 Core 模型/职责说明处补一句：`TaskSelectionState` 是仅依赖 Foundation 的纯值选择模型（持有选中 ID 集合与范围选择锚点），不含 SwiftUI、SQLite 或 `PlannerService` 写规则。
 
-- `architecture.md` 删除空数组契约写「`deleteTasks(ids: [])` 返回 `[]`、零业务数据写入（不写任务与事件行）」，CLI 说明中 `--fields` 适用范围写准：`task`/`list`/`list-tasks` 不支持 `--fields`，只有 `day`/`week`/`month`/`range`/`overdue` 支持 `--fields`（示例 `--fields id,title`）。
+- `architecture.md` 删除空数组契约写「`deleteTasks(ids: [])` 返回 `[]`、零业务数据写入（不写任务与事件行）」，CLI 说明中 `--fields` 适用范围写准：`task`/`list`/`list-tasks` 不支持 `--fields`，只有 `day`/`week`/`month`/`range`/`overdue` 支持 `--fields`（示例 `--fields id,title`）。 删除行 ID 退出码规则同步写准：`0`（如 `delete 0`）或经 `--` 传入的负数（如 `delete -- -1`）传给 Core 因目标不存在报 `not_found` exit 2（与 #20 原行为一致）；未加 `--` 的负数形式（如 `delete -1`）因 `-` 前缀被 CLI 当非法 flag 报 `usage` exit 2；非整数/小数/Int64 溢出、0 个位置参数、未知 flag 或不支持的 `--fields` 等参数错误均报 `usage` exit 2。
 
 - #20 设计（`docs/superpowers/specs/2027-01-01-lovelife-task-delete-design.md`）仅在头部状态引用块新增下面一行完整 Markdown 文本（说明句遵循审阅定稿措辞）：
 
@@ -2283,7 +2290,7 @@ G38-b 非鼠标路径规则（与计划 G38 规则原文逐字一致）：
 > - 扩展说明（2027-01-02，LL #23）：本文桌面详情删除入口位置、详情滚动容器、确认弹窗挂载方式及右键菜单/多选范围口径均由该设计（[LL #23 设计文档](2027-01-02-lovelife-task-delete-ux-batch-design.md)，文件名 `2027-01-02-lovelife-task-delete-ux-batch-design.md`）扩展取代；历史验收记录正文保持不变。
 ```
 
-- `roadmap.md`：仅更新当前状态描述（第 3 行附近「当前自动验收为 62 项 Swift 测试」改为本次实测值，预期 78）并在新增 #23 增量交付记录中写明当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`（现有子脚本为 `10`–`85` 加新增 `90`）；第 29、50 行属于 #18 历史交付/返修实测记录，保留当时 `62` 项与当时子脚本范围不改写，不改动其他待办状态口径。
+- `roadmap.md`：仅更新当前状态描述与 #23 增量交付记录（当前 `Scripts/check.d` 已包含 `90-task-delete-batch.sh`；详情与多选摘要根容器改用 `List`（任务行列表保持 `ScrollView + LazyVStack`）；如实写明 `swift test` 78 项全绿（含新增 16 项）、`Scripts/check.sh` 含 `80`/`85`/`90` 已在解锁会话完整一次运行 exit 0、R1–R4 用真实 `CGEvent` 实测通过、300 条批量性能实测区间及 H0 `HostingScrollView.PlatformGroupContainer` 重写 `hitTest` 与约 53pt AX 几何偏移根因；明确保留 D1–D15 与其余 G 场景脚本合成事件矩阵未全量跑完、改由主公在隔离测试副本人工手测验收且未冒充通过、当前仍为 Draft PR 待手测与审阅收尾）；#18 历史 `62` 项测试与当时 `10`–`85` 子脚本范围记录（第 29 行及返修收口历史行）不改写，不改动其他待办状态口径。
 
 ## 11. 交付后运营收尾（由 Siri 执行，不属于 Worker 代码任务）
 
@@ -2319,3 +2326,5 @@ G38-b 非鼠标路径规则（与计划 G38 规则原文逐字一致）：
   3. `PlannerStore` 新 `select(_:)`、`selectTask(_:)`、`refresh()` 已整体替换基线同名旧实现，旧桌面包装方法 `deleteTask(id:)` 已删除；`setError`/`clearError`/`runMutation`/`saveReview`/`folderTree`/`writeReview`/`updateReview`/`makeDetail`/`loadDetail` 等基线方法均保留单份。`TaskRowView.swift` 未新增 `import AppKit`（现有 `import SwiftUI` 即可解析 `NSEvent`/`NSView`/`NSApp`，编译已验证）。
 - **测试与自动门禁实测**：严格按计划 Task 1→6 顺序逐 Cycle 先红后绿（Cycle 4 保护性测试如实记录首跑即绿，无伪造红），累计测试数实测 `68 → 71 → 74 → 76 → 78`（基线 62 项测试与断言零改动），300 条批量删除 `LL23_PERF batch300_ms` 实测 `11–29 ms`。纯 CLI 子脚本 `10/20/30/40/60/70/85/90` 均 exit 0（`85` 仅第 78 行 1 行 diff，`70` 零改动），`STATIC_TASK7_CHECKS_OK` 与 `STATIC_TASK9_CHECKS_OK` 通过，`Scripts/build-app.sh` exit 0。
 - **GUI 未验证边界（不冒充实测）**：截至本记录回填时，会话 `axq session` 输出 `locked=1 trusted=1`（`CGSSessionScreenIsLocked=1`，屏幕锁定）。按安全闸硬规则未投递任何鼠标键盘事件、未启动桌面 GUI 做点击验收；因此 D1–D15、R1–R6、G 矩阵全部 39 项场景条目（含 G21b 与 G38-a/b 分支）、含 `80` 的 `Scripts/check.sh` 一次完整全绿与 PR 8 张截图均**留待解锁会话（阶段 B）实测**，实测结果将在解锁执行后补记。
+
+- **代码审阅收尾返修同步说明（2027-01-02，Siri 集中代码审阅后定点返修）**：上述 `PlannerStore` 签名/成员实现块、`refresh()` 块、`PlannerView` 弹窗块、`ProtectionMenuView` 块、`makeDeleteSafetyBackup` 块及文案表、G07 相关口径、白名单行均已按本次返修后的代码同步更新，仍保持 22 个共享 Swift 块在两份文档中逐字一致。修订点：① `refresh()` 改 `-> Bool?`（被更新 `refreshGeneration` 取代返回 `nil`、成功 `true`、真实失败 `false`）；② `confirmPendingDelete` 抛错统一为「永久删除失败，本次未删除任何任务…」两模板（代码已核实 `service.deleteTasks(ids:)` 经 `withTransaction` 单 `BEGIN IMMEDIATE` 事务执行，所有抛错含 `notFound` 均 `ROLLBACK` 零提交），仅在 `refreshed == false` 时提示刷新失败并保留 `isShowingStaleData`，`nil` 交更新刷新处理；③ 新增 `lastRenderedDeleteItems` 与 `displayDeleteItems` 供弹窗渲染防关窗动画闪 0，确认按钮闭包仍捕获 `store.pendingDeleteItems`；④ 恢复相关按钮与 `restore` 守卫加 `store.isSavingReview`，`resetAfterBackupRestore()` 递增 `reviewSaveGeneration`、复位 `isSavingReview = false` 并重置复盘草稿/基线字段；⑤ `makeDeleteSafetyBackup` 裁剪循环加 `guard old.url.path != info.path else { continue }`；⑥ 清理 `TaskSelectionStateTests.swift` 末尾空行使 `git diff --check` 通过，并修正 `architecture.md`/`roadmap.md` 口径。相对本次返修同步后的契约代码块无偏差。

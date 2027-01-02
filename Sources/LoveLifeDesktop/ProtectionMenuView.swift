@@ -13,9 +13,9 @@ struct ProtectionMenuView: View {
         VStack(alignment: .leading, spacing: 4) {
             Menu("本机保护") {
                 Button("备份到本机目录…") { chooseBackupDirectory() }
-                    .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+                    .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented || store.isSavingReview)
                 Button("从备份恢复…") { chooseRestoreFile() }
-                    .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+                    .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented || store.isSavingReview)
             }
             .help("本地备份与恢复")
             Text("数据仅存本机 · 未加密")
@@ -37,7 +37,7 @@ struct ProtectionMenuView: View {
                 }
                 Task { await restore(from: url) }
             }
-            .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented)
+            .disabled(isOperating || store.isBusy || store.isDeleteConfirmationPresented || store.isSavingReview)
             Button("取消", role: .cancel) {
                 pendingRestoreURL = nil
             }
@@ -83,7 +83,7 @@ struct ProtectionMenuView: View {
 
     @MainActor
     private func restore(from url: URL) async {
-        guard !isOperating, !store.isBusy, !store.isDeleteConfirmationPresented else {
+        guard !isOperating, !store.isBusy, !store.isSavingReview, !store.isDeleteConfirmationPresented else {
             notice = "当前有操作正在进行或删除确认弹窗尚未处理，本次恢复未执行，请稍后重试。"
             noticeIsError = true
             return
@@ -102,7 +102,7 @@ struct ProtectionMenuView: View {
             store.reviewDraftPeriod = nil
             store.reviewDraftPeriodKey = nil
             let refreshed = await store.refresh()
-            if refreshed, store.errorMessage == nil {
+            if refreshed == true, store.errorMessage == nil {
                 notice = "已恢复：\(result.restoredFromFileName)"
                 noticeIsError = false
             } else {

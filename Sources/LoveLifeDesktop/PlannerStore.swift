@@ -131,6 +131,7 @@ final class PlannerStore {
     var isLoadingDetail = false
     var isDeleteConfirmationPresented = false
     var pendingDeleteItems: [PendingDeleteItem] = []
+    var lastRenderedDeleteItems: [PendingDeleteItem] = []
 
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var detailGeneration = 0
@@ -171,7 +172,7 @@ final class PlannerStore {
     }
 
     @discardableResult
-    func refresh() async -> Bool {
+    func refresh() async -> Bool? {
         refreshGeneration += 1
         let generation = refreshGeneration
         let refreshingSelection = selection
@@ -210,7 +211,7 @@ final class PlannerStore {
             }
 
             let loadedDetail = try await detail
-            guard generation == refreshGeneration else { return false }
+            guard generation == refreshGeneration else { return nil }
             todayKey = today
             self.inbox = inbox
             self.allCollections = allCollections
@@ -250,7 +251,7 @@ final class PlannerStore {
             await reconcileListSelectionDetail(previousCount: selectionCountBeforePrune, reason: .prunedByRefresh)
             return true
         } catch {
-            guard generation == refreshGeneration else { return false }
+            guard generation == refreshGeneration else { return nil }
             isLoadingSelection = false
             errorMessage = error.localizedDescription
             isShowingStaleData = hasVisibleCache
@@ -299,6 +300,10 @@ final class PlannerStore {
     }
 
     var selectedTaskIDs: Set<Int64> { taskSelection.selectedIDs }
+
+    var displayDeleteItems: [PendingDeleteItem] {
+        pendingDeleteItems.isEmpty ? lastRenderedDeleteItems : pendingDeleteItems
+    }
 
     private func clearDetailFields() {
         detailGeneration += 1
@@ -469,12 +474,19 @@ final class PlannerStore {
     // 备份恢复专用清理：在 restoreBackup 成功后、refresh() 前调用
     func resetAfterBackupRestore() {
         detailGeneration += 1
+        reviewSaveGeneration += 1
+        isSavingReview = false
         cancelPendingDelete()
+        lastRenderedDeleteItems = []
         taskSelection.reset()
         isLoadingDetail = false
         selectedTaskID = nil
         selectedTaskDetail = nil
         isInspectorPresented = false
+        reviewDraft = ""
+        reviewDraftPeriod = nil
+        reviewDraftPeriodKey = nil
+        reviewBaselineText = ""
     }
 
     func requestDeleteConfirmation(ids: [Int64]) {
@@ -482,6 +494,7 @@ final class PlannerStore {
         let unique = ids.filter { seen.insert($0).inserted }
         guard !unique.isEmpty else { return }
         pendingDeleteItems = unique.map { PendingDeleteItem(id: $0, title: displayTitle(for: $0)) }
+        lastRenderedDeleteItems = pendingDeleteItems
         clearError()
         isDeleteConfirmationPresented = true
     }
@@ -520,11 +533,11 @@ final class PlannerStore {
             let deletedIDs = Set(deleted.map(\.id))
             let countBeforeRefresh = taskSelection.selectedIDs.count
             let refreshed = await refresh()
-            if !refreshed {
+            if refreshed == false {
                 taskSelection.prune(keeping: taskSelection.selectedIDs.subtracting(deletedIDs))
             }
             await reconcileListSelectionDetail(previousCount: countBeforeRefresh, reason: .afterBatchDelete)
-            if !refreshed {
+            if refreshed == false {
                 errorMessage = "删除已完成，但列表即时刷新未完成，请按 ⌘R 重新读取最新列表（当前可能保留旧数据）。"
                 isShowingStaleData = hasVisibleCache
             }
@@ -532,17 +545,10 @@ final class PlannerStore {
         } catch {
             let refreshed = await refresh()
             let detailText = error.localizedDescription
-            let message: String
-            if refreshed {
-                if let plannerError = error as? PlannerError, case .notFound = plannerError {
-                    message = "部分目标任务已不存在（可能已被外部删除），本次未删除任何任务，已刷新列表：\(detailText)"
-                } else {
-                    message = "永久删除失败，本次删除未执行完成：\(detailText)"
-                }
-                setError(message)
+            if refreshed == false {
+                errorMessage = "永久删除失败，本次未删除任何任务；且列表刷新失败，当前列表可能仍含旧数据，请按 ⌘R 重新读取。\(detailText)"
             } else {
-                message = "删除未完成，且即时列表刷新未完成（可能失败或已被更新刷新取代），当前列表可能仍含旧数据，请按 ⌘R 重新读取。\(error.localizedDescription)"
-                errorMessage = message
+                errorMessage = "永久删除失败，本次未删除任何任务：\(detailText)"
             }
             return false
         }

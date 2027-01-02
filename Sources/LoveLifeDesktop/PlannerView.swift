@@ -148,13 +148,14 @@ struct PlannerView: View {
     }
 
     private var deleteConfirmationTitle: String {
-        store.pendingDeleteItems.count == 1
+        let items = store.displayDeleteItems
+        return items.count == 1
             ? "永久删除这个任务？"
-            : "永久删除这 \(store.pendingDeleteItems.count) 个任务？"
+            : "永久删除这 \(items.count) 个任务？"
     }
 
     private var deleteConfirmationMessage: String {
-        let items = store.pendingDeleteItems
+        let items = store.displayDeleteItems
         let idPreview = items.prefix(5).map { String($0.id) }.joined(separator: ", ")
             + (items.count > 5 ? ", …" : "")
         let firstParagraph: String
